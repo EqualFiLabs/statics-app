@@ -995,6 +995,7 @@
     "networkCost": "网络费用",
     "networkCostAfterApproval": "批准后计算",
     "findingRoute": "正在寻找路线…",
+    "uniswapNetworkUnavailable": "此网络暂不支持 Uniswap 兑换。",
     "insufficientBalance": "余额不足",
     "reviewSwap": "检查兑换",
     "checkingApproval": "正在检查授权…",

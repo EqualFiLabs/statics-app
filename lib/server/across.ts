@@ -46,7 +46,9 @@ export async function callAcross(
   }
   const url = new URL(`${ACROSS_API_BASE}${pathname}`);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  url.searchParams.set("integratorId", credentials.integratorId);
+  if (pathname !== "/deposit/status") {
+    url.searchParams.set("integratorId", credentials.integratorId);
+  }
   try {
     const response = await fetch(url, {
       headers: {

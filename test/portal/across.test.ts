@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GET as status } from "@/app/api/across/status/route";
 import { normalizeAcrossTransaction } from "@/lib/portal/across";
-import { resolveAcrossConfig } from "@/lib/server/across";
+import { callAcross, resolveAcrossConfig } from "@/lib/server/across";
 import {
   readBridgeActivity,
   refreshBridgeActivity,
@@ -18,11 +19,40 @@ describe("Across bridge behavior", () => {
     vi.restoreAllMocks();
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
   it("accepts credentials only from the server environment", () => {
     expect(
       resolveAcrossConfig({ ACROSS_API_KEY: "server-key", ACROSS_INTEGRATOR_ID: "0x1234" })
     ).toEqual({ apiKey: "server-key", integratorId: "0x1234" });
     expect(() => resolveAcrossConfig({})).toThrow("server environment");
+  });
+
+  it("authenticates status lookups without adding the quote integrator ID", async () => {
+    vi.stubEnv("ACROSS_API_KEY", "server-key");
+    vi.stubEnv("ACROSS_INTEGRATOR_ID", "0x1234");
+    const fetchApi = vi
+      .fn<(url: URL, options: RequestInit) => Promise<Response>>()
+      .mockImplementation(async () => Response.json({ status: "filled" }));
+    vi.stubGlobal("fetch", fetchApi);
+
+    const response = await status(
+      new Request(`http://localhost/api/across/status?depositTxnRef=${hash}`)
+    );
+    const [statusUrl, statusOptions] = fetchApi.mock.calls[0]!;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "filled" });
+    expect(statusUrl.pathname).toBe("/api/deposit/status");
+    expect(statusUrl.searchParams.get("depositTxnRef")).toBe(hash);
+    expect(statusUrl.searchParams.has("integratorId")).toBe(false);
+    expect(new Headers(statusOptions.headers).get("authorization")).toBe("Bearer server-key");
+
+    await callAcross("/swap/approval", {});
+    const [quoteUrl] = fetchApi.mock.calls[1]!;
+    expect(quoteUrl.searchParams.get("integratorId")).toBe("0x1234");
   });
 
   it("rejects transactions outside the reviewed wallet and origin chain", () => {

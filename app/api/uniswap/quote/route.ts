@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       swapper: input.swapper,
       slippageTolerance: slippage,
       routingPreference: "BEST_PRICE",
-      urgency: "normal",
+      urgency: "NORMAL",
       protocols: ["V2", "V3", "V4"],
       ...fee,
     },

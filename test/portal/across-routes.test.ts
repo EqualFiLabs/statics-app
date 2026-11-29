@@ -83,41 +83,50 @@ describe("Across API routes", () => {
         outputToken: usdg,
       })
     );
+    expect(across.mock.lastCall?.[1]).not.toHaveProperty("slippage");
   });
 
   // The bridge is no longer one-way to the Statics deployment, so an explicit
   // destination has to reach Across intact.
-  it("bridges to any requested chain and token", async () => {
-    const response = await quote(
-      new Request("http://localhost/api/across/quote", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          originChainId: 8_453,
-          destinationChainId: 42_161,
-          inputToken: usdc,
+  it.each([
+    { percent: 0.01, fraction: "0.0001" },
+    { percent: 0.5, fraction: "0.005" },
+    { percent: 2, fraction: "0.02" },
+    { percent: 5, fraction: "0.05" },
+  ])(
+    "converts $percent% slippage when quoting an explicit route",
+    async ({ percent, fraction }) => {
+      const response = await quote(
+        new Request("http://localhost/api/across/quote", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            originChainId: 8_453,
+            destinationChainId: 42_161,
+            inputToken: usdc,
+            outputToken: arbitrumUsdc,
+            amount: "1000000",
+            depositor: wallet,
+            recipient: wallet,
+            slippage: percent,
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        destination: { chainId: 42_161, symbol: "USDC", decimals: 6 },
+      });
+      expect(across).toHaveBeenLastCalledWith(
+        "/swap/approval",
+        expect.objectContaining({
+          originChainId: "8453",
+          destinationChainId: "42161",
           outputToken: arbitrumUsdc,
-          amount: "1000000",
-          depositor: wallet,
-          recipient: wallet,
-          slippage: 1,
-        }),
-      })
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      destination: { chainId: 42_161, symbol: "USDC", decimals: 6 },
-    });
-    expect(across).toHaveBeenLastCalledWith(
-      "/swap/approval",
-      expect.objectContaining({
-        originChainId: "8453",
-        destinationChainId: "42161",
-        outputToken: arbitrumUsdc,
-        slippage: "1",
-      })
-    );
-  });
+          slippage: fraction,
+        })
+      );
+    }
+  );
 
   // Without this the caller picks the output token and Across is asked for a
   // route that cannot exist, so the failure surfaces as an opaque upstream error.

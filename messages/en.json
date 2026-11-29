@@ -995,6 +995,7 @@
     "networkCost": "Network cost",
     "networkCostAfterApproval": "Calculated after approval",
     "findingRoute": "Finding route…",
+    "uniswapNetworkUnavailable": "Uniswap swaps are unavailable on this network.",
     "insufficientBalance": "Insufficient balance",
     "reviewSwap": "Review swap",
     "checkingApproval": "Checking approval…",

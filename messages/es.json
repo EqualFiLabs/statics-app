@@ -995,6 +995,7 @@
     "networkCost": "Costo de red",
     "networkCostAfterApproval": "Se calcula tras la aprobación",
     "findingRoute": "Buscando ruta…",
+    "uniswapNetworkUnavailable": "Los intercambios de Uniswap no están disponibles en esta red.",
     "insufficientBalance": "Saldo insuficiente",
     "reviewSwap": "Revisar intercambio",
     "checkingApproval": "Comprobando permiso…",

@@ -80,7 +80,7 @@ export const fundingNetworks: readonly FundingNetwork[] = [
   { key: "celo", label: "Celo", chain: celo, supportsUniswap: true },
   { key: "avalanche", label: "Avalanche", chain: avalanche, supportsUniswap: true },
   { key: "linea", label: "Linea", chain: linea, supportsUniswap: true },
-  { key: "blast", label: "Blast", chain: blast, supportsUniswap: true },
+  { key: "blast", label: "Blast", chain: blast, supportsUniswap: false },
   { key: "zora", label: "Zora", chain: zora, supportsUniswap: true },
 ].filter(
   (network, index, networks) =>
