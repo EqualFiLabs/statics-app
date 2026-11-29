@@ -178,6 +178,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+it("shows that Uniswap swaps are unavailable on Blast before asking for an amount", () => {
+  const blast = { ...option, descriptor: { ...descriptor, chainId: 81_457 }, launch: null };
+  renderCanonicalTrade(81_457, true, blast);
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Uniswap swaps are unavailable on this network."
+  );
+  expect(screen.getByRole("button", { name: "Review swap" })).toBeDisabled();
+});
+
 it.each([
   {
     address: getAddress("0x8888888888888888888888888888888888888888"),

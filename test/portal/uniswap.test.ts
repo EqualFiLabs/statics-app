@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getFundingNetwork } from "@/lib/funding-networks";
 import { getDefaultEvmSwapTokens, normalizeUniswapTransaction } from "@/lib/portal/uniswap";
 import {
   callUniswapApi,
@@ -15,6 +16,10 @@ afterEach(() => {
 });
 
 describe("Uniswap integration", () => {
+  it("keeps Blast as a funding network with Uniswap disabled", () => {
+    expect(getFundingNetwork(81_457)).toMatchObject({ key: "blast", supportsUniswap: false });
+  });
+
   it("keeps API credentials and optional fee configuration server-side", async () => {
     await expect(
       resolveUniswapApiKey({ NEXT_PUBLIC_APP_ENV: "production", UNISWAP_API_KEY: "secret" })

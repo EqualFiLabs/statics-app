@@ -66,6 +66,7 @@ describe("Uniswap API routes", () => {
         tokenInChainId: "8453",
         tokenOutChainId: "8453",
         slippageTolerance: 0.5,
+        urgency: "NORMAL",
       }),
       expect.any(AbortSignal)
     );
@@ -96,7 +97,42 @@ describe("Uniswap API routes", () => {
     );
     expect(callApi).toHaveBeenCalledWith(
       "/check_approval",
-      expect.objectContaining({ amount: "1000000", chainId: 8_453 })
+      expect.objectContaining({ amount: "1000000", chainId: 8_453, urgency: "NORMAL" })
     );
+  });
+
+  it("uses canonical urgency when building swap calldata", async () => {
+    const reviewedQuote = { quoteId: "reviewed-quote" };
+    const response = await swap(post("/api/uniswap/swap", { quote: reviewedQuote }));
+    expect(response.status).toBe(200);
+    expect(callApi).toHaveBeenCalledWith(
+      "/swap",
+      expect.objectContaining({ quote: reviewedQuote, urgency: "NORMAL" })
+    );
+  });
+
+  it("rejects Blast quotes and approval checks before calling Uniswap", async () => {
+    const chainId = 81_457;
+    const quoteResponse = await quote(
+      post("/api/uniswap/quote", {
+        chainId,
+        tokenIn: usdc,
+        tokenOut: native,
+        amount: "1000000",
+        swapper: wallet,
+      })
+    );
+    const approvalResponse = await approval(
+      post("/api/uniswap/check-approval", {
+        chainId,
+        token: usdc,
+        tokenOut: native,
+        amount: "1000000",
+        walletAddress: wallet,
+      })
+    );
+    expect(quoteResponse.status).toBe(400);
+    expect(approvalResponse.status).toBe(400);
+    expect(callApi).not.toHaveBeenCalled();
   });
 });

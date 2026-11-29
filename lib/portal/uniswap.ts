@@ -109,7 +109,7 @@ const STABLE_TOKENS: Readonly<Record<number, Omit<EvmSwapToken, "kind">>> = {
 
 export const UNISWAP_SWAP_CHAIN_IDS = new Set([
   1, 10, 56, 130, 137, 143, 196, 324, 480, 1_301, 1_868, 4_217, 4_663, 8_453, 10_143, 42_161,
-  42_220, 43_114, 59_144, 81_457, 7_777_777,
+  42_220, 43_114, 59_144, 7_777_777,
 ]);
 
 export function isUniswapSwapChainId(value: unknown): value is number {

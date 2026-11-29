@@ -247,6 +247,7 @@ export function EvmSwapPanel({
           phaseOne ? discovery.pools : undefined
         )
       : null;
+  const uniswapUnavailable = route?.kind !== "direct" && !isUniswapSwapChainId(selectedChainId);
   const unreviewed = [source, destination].filter(
     (token): token is EvmSwapToken => token?.reviewed === false
   );
@@ -534,6 +535,7 @@ export function EvmSwapPanel({
       walletOnSelectedChain &&
       parsedAmount > 0n &&
       !insufficient &&
+      !uniswapUnavailable &&
       Boolean(source && destination);
     if (!canQuote) {
       const timeout = window.setTimeout(() => {
@@ -588,6 +590,7 @@ export function EvmSwapPanel({
     destination?.address,
     parsedAmount,
     insufficient,
+    uniswapUnavailable,
     route?.id,
     slippage,
   ]);
@@ -958,6 +961,7 @@ export function EvmSwapPanel({
               ? t("insufficientBalance")
               : t("reviewSwap");
   const actionDisabled =
+    uniswapUnavailable ||
     wallet.status === "unconfigured" ||
     wallet.status === "loading" ||
     submitting ||
@@ -1111,7 +1115,12 @@ export function EvmSwapPanel({
           </label>
         </div>
       )}
-      {(!source || !destination) && !discovery.discovering && (
+      {uniswapUnavailable && (
+        <p className="portal-error" role="alert">
+          {t("uniswapNetworkUnavailable")}
+        </p>
+      )}
+      {!uniswapUnavailable && (!source || !destination) && !discovery.discovering && (
         <p className="portal-error" role="alert">
           {t("linkedPairUnavailable")}
         </p>

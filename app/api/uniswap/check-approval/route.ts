@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     amount: input.amount,
     chainId: input.chainId,
     tokenOutChainId: input.chainId,
-    urgency: "normal",
+    urgency: "NORMAL",
     includeGasInfo: true,
   });
   return NextResponse.json(result.payload, { status: result.status });

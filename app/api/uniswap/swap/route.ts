@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     refreshGasPrice: true,
     simulateTransaction: true,
     safetyMode: "SAFE",
-    urgency: "normal",
+    urgency: "NORMAL",
   });
   return NextResponse.json(result.payload, { status: result.status });
 }
