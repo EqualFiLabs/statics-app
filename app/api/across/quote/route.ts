@@ -91,12 +91,12 @@ export async function POST(request: Request) {
         ? fallback.token
         : "";
 
-  const slippage = body.slippage === undefined ? undefined : Number(body.slippage);
+  const slippagePercent = body.slippage === undefined ? undefined : Number(body.slippage);
   if (
-    slippage !== undefined &&
-    (!Number.isFinite(slippage) ||
-      slippage < MIN_PORTAL_SLIPPAGE_PERCENT ||
-      slippage > MAX_PORTAL_SLIPPAGE_PERCENT)
+    slippagePercent !== undefined &&
+    (!Number.isFinite(slippagePercent) ||
+      slippagePercent < MIN_PORTAL_SLIPPAGE_PERCENT ||
+      slippagePercent > MAX_PORTAL_SLIPPAGE_PERCENT)
   ) {
     return NextResponse.json({ error: "Invalid slippage tolerance." }, { status: 400 });
   }
@@ -152,7 +152,7 @@ export async function POST(request: Request) {
     recipient,
     refundAddress: depositor,
     refundOnOrigin: "true",
-    ...(slippage === undefined ? {} : { slippage: String(slippage) }),
+    ...(slippagePercent === undefined ? {} : { slippage: String(slippagePercent / 100) }),
   });
   return NextResponse.json(
     result.ok
