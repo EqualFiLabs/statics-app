@@ -1059,6 +1059,8 @@
     "bridgeRefundOption": "可能的退款：在 {chain} 上将 {token} 退回至 {address}",
     "bridgeNoRefund": "Across 未对此路线提供退款路径。",
     "bridgeOrderId": "Across 订单",
+    "bridgeRetryCheck": "发起另一笔转账前，请核对原交易或订单。新的转账可能会再次转移资金。",
+    "bridgeAllowRetry": "允许发起新转账",
     "latestBridge": "最近跨链",
     "refresh": "刷新",
     "bridging": "正在跨链…",

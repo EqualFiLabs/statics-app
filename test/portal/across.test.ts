@@ -3,9 +3,11 @@ import { Connection } from "@solana/web3.js";
 
 import { ACROSS_SOLANA_CHAIN_ID, normalizeAcrossTransaction } from "@/lib/portal/across";
 import {
+  acknowledgeAcrossRetry,
   bridgeActivityNeedsRefresh,
   readBridgeActivity,
   refreshBridgeActivity,
+  updateBridgeActivity,
   writeBridgeActivity,
 } from "@/lib/portal/bridge-activity";
 import { orderId, solanaTxnRef, solanaWallet } from "@/test/portal/across-fixtures";
@@ -124,6 +126,22 @@ describe("Across bridge behavior", () => {
     expect(result).toMatchObject({ status: "attention", trackingPaused: true });
     expect(bridgeActivityNeedsRefresh(result)).toBe(false);
     expect(result.isTerminal).toBeUndefined();
+    await acknowledgeAcrossRetry(result);
+    expect(readBridgeActivity(wallet)[0]).toMatchObject({
+      orderId,
+      trackingPaused: true,
+      retryAcknowledged: true,
+    });
+  });
+
+  it("does not let a late pending response overwrite a terminal origin result", async () => {
+    writeBridgeActivity(v1Activity);
+    const delayed = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(delayed.promise));
+    const refresh = refreshBridgeActivity(v1Activity);
+    updateBridgeActivity(v1Activity.id, { status: "failed", isTerminal: true });
+    delayed.resolve(Response.json({ status: { state: "pending", isTerminal: false } }));
+    expect(await refresh).toMatchObject({ status: "failed", isTerminal: true });
   });
 
   it("reports the same confirmed Solana signature after an ambiguous execution response", async () => {
@@ -159,12 +177,41 @@ describe("Across bridge behavior", () => {
     expect(reported).toMatchObject({ status: "pending", depositTxnRef: solanaTxnRef });
     expect(reported.solanaExecutionToken).toBeUndefined();
     expect(statuses).toHaveBeenCalledWith([solanaTxnRef], { searchTransactionHistory: true });
-    expect(network.mock.calls[1]).toEqual(network.mock.calls[3]);
+    expect(network.mock.calls[1]?.[0]).toBe("/api/across/execute");
+    expect(network.mock.calls[3]?.[0]).toBe("/api/across/execute");
+    expect(network.mock.calls[1]?.[1]?.body).toBe(network.mock.calls[3]?.[1]?.body);
     expect(JSON.parse(String(network.mock.calls[1]?.[1]?.body))).toEqual({
       orderId,
       txnRef: solanaTxnRef,
       executionToken: "fixture-token",
     });
+  });
+
+  it("reports a confirmed Solana signature while order tracking is unavailable", async () => {
+    const activity = {
+      ...v1Activity,
+      wallet: solanaWallet,
+      originChainId: ACROSS_SOLANA_CHAIN_ID,
+      depositTxnRef: solanaTxnRef,
+      solanaExecutionToken: "fixture-token",
+    };
+    writeBridgeActivity(activity);
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+      context: { slot: 1 },
+      value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+    });
+    const unavailable = Promise.withResolvers<Response>();
+    const network = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(unavailable.promise)
+      .mockResolvedValueOnce(Response.json({ orderId }));
+    vi.stubGlobal("fetch", network);
+
+    const refresh = refreshBridgeActivity(activity);
+    await vi.waitFor(() => expect(network.mock.calls[1]?.[0]).toBe("/api/across/execute"));
+    unavailable.resolve(Response.json({ error: "Temporarily unavailable." }, { status: 503 }));
+    expect(await refresh).toMatchObject({ status: "pending", depositTxnRef: solanaTxnRef });
+    expect(readBridgeActivity(solanaWallet)[0]?.solanaExecutionToken).toBeUndefined();
   });
 
   it("dispatches LayerZero activity to its status verifier", async () => {

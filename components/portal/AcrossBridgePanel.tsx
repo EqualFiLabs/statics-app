@@ -25,6 +25,7 @@ import {
   type AcrossToken,
 } from "@/lib/portal/across";
 import {
+  acknowledgeAcrossRetry,
   bridgeActivityNeedsRefresh,
   readBridgeActivity,
   type BridgeActivity,
@@ -147,6 +148,21 @@ export function defaultDestinationToken(
   return preferred?.address ?? tokens[0]?.address ?? "";
 }
 
+function blocksAcrossTransfer(item: BridgeActivity, terms: AcrossTransferTerms) {
+  return Boolean(
+    item.orderId &&
+    !item.isTerminal &&
+    !(item.trackingPaused && item.retryAcknowledged) &&
+    item.originChainId === terms.originChainId &&
+    item.destinationChainId === terms.destinationChainId &&
+    item.amountRaw === terms.amount &&
+    item.inputToken &&
+    item.outputToken &&
+    sameAcrossAddress(item.inputToken, terms.inputToken, terms.originChainId) &&
+    sameAcrossAddress(item.outputToken, terms.outputToken, terms.destinationChainId)
+  );
+}
+
 export function AcrossBridgePanel() {
   const t = useTranslations("portal");
   const locale = useAppLocale();
@@ -228,12 +244,6 @@ export function AcrossBridgePanel() {
   const destinationChainName =
     chains.find((chain) => chain.chainId === destinationChainId)?.name ??
     staticsDestination.chainName;
-  const recentBridgeActivity = useSyncExternalStore(
-    subscribeBridgeActivity,
-    () => (depositor ? (readBridgeActivity(depositor)[0] ?? null) : null),
-    () => null
-  );
-
   let rawAmount = 0n;
   try {
     rawAmount = selectedToken ? parseLocalizedUnits(amount, selectedToken.decimals, locale) : 0n;
@@ -258,11 +268,26 @@ export function AcrossBridgePanel() {
           recipient,
         }
       : null;
+  const recentBridgeActivity = useSyncExternalStore(
+    subscribeBridgeActivity,
+    () => {
+      if (!depositor) return null;
+      const activities = readBridgeActivity(depositor);
+      return (
+        (terms && activities.find((item) => blocksAcrossTransfer(item, terms))) ??
+        activities[0] ??
+        null
+      );
+    },
+    () => null
+  );
   const identity = JSON.stringify([terms, originIsSolana ? null : wallet.chainId]);
   const quote = quoted?.identity === identity ? quoted : null;
   const identityRef = useRef(identity);
   useEffect(() => {
     identityRef.current = identity;
+    const timer = window.setTimeout(() => setReviewing(false), 0);
+    return () => window.clearTimeout(timer);
   }, [identity]);
 
   useEffect(() => {
@@ -393,13 +418,18 @@ export function AcrossBridgePanel() {
   ]);
 
   useEffect(() => {
-    if (!recentBridgeActivity || !bridgeActivityNeedsRefresh(recentBridgeActivity)) return;
-    const interval = window.setInterval(
-      () => void refreshBridgeActivity(recentBridgeActivity),
-      10_000
-    );
+    if (!depositor) return;
+    const refresh = () => {
+      for (const [index, activity] of readBridgeActivity(depositor).entries()) {
+        if ((activity.orderId || index === 0) && bridgeActivityNeedsRefresh(activity)) {
+          void refreshBridgeActivity(activity);
+        }
+      }
+    };
+    refresh();
+    const interval = window.setInterval(refresh, 10_000);
     return () => window.clearInterval(interval);
-  }, [recentBridgeActivity]);
+  }, [depositor]);
 
   const requestQuote = async (signal?: AbortSignal) => {
     if (!terms) throw new Error("Bridge quote inputs are incomplete.");
@@ -413,6 +443,11 @@ export function AcrossBridgePanel() {
     if (!response.ok || !payload.quote) {
       throw new Error(acrossError(payload, "No Across route is available."));
     }
+    if (
+      payload.quote.originToken.decimals !== selectedToken?.decimals ||
+      payload.quote.destinationToken.decimals !== selectedDestinationToken?.decimals
+    )
+      throw new Error(t("bridgeInputsChanged"));
     return { ...payload, identity };
   };
 
@@ -719,17 +754,8 @@ export function AcrossBridgePanel() {
       if (identityRef.current !== identity) throw new Error(t("bridgeInputsChanged"));
     };
     const assertNoPendingTransfer = () => {
-      const pending = readBridgeActivity(terms.depositor).find(
-        (item) =>
-          item.orderId &&
-          !item.isTerminal &&
-          item.originChainId === terms.originChainId &&
-          item.destinationChainId === terms.destinationChainId &&
-          item.amountRaw === terms.amount &&
-          item.inputToken &&
-          item.outputToken &&
-          sameAcrossAddress(item.inputToken, terms.inputToken, terms.originChainId) &&
-          sameAcrossAddress(item.outputToken, terms.outputToken, terms.destinationChainId)
+      const pending = readBridgeActivity(terms.depositor).find((item) =>
+        blocksAcrossTransfer(item, terms)
       );
       if (pending) {
         void refreshBridgeActivity(pending);
@@ -738,7 +764,11 @@ export function AcrossBridgePanel() {
     };
     const send = async () => {
       assertNoPendingTransfer();
-      const fresh = quote.quote.expiresAt - Date.now() > 15_000 ? quote : await requestQuote();
+      const orderWasUsed = readBridgeActivity(terms.depositor).some(
+        (item) => item.orderId === quote.quote.orderId
+      );
+      const fresh =
+        !orderWasUsed && quote.quote.expiresAt - Date.now() > 15_000 ? quote : await requestQuote();
       assertCurrent();
       if (fresh !== quote && isWorseAcrossQuote(quote.quote, fresh.quote)) {
         setQuote(fresh);
@@ -746,6 +776,9 @@ export function AcrossBridgePanel() {
         return;
       }
       const { quote: priced, executionToken } = fresh;
+      if (readBridgeActivity(terms.depositor).some((item) => item.orderId === priced.orderId)) {
+        throw new Error(t("bridgeAlreadySubmitted"));
+      }
       const plan = readAcrossActions(priced.nextActions, terms);
       const assertSignable = () => {
         assertCurrent();
@@ -936,6 +969,8 @@ export function AcrossBridgePanel() {
     recipient
   );
 
+  const activeReview = reviewing && Boolean(quote || (eveRoute && eveQuote));
+
   return (
     <div className="portal-panel" role="tabpanel">
       <div className="portal-bridge-networks">
@@ -1112,7 +1147,7 @@ export function AcrossBridgePanel() {
           {t(routeChainsAvailable ? "bridgeCatalogUnavailable" : "bridgeRouteUnavailable")}
         </p>
       )}
-      {reviewing && (quote?.quote || eveQuote) && (
+      {activeReview && (
         <div className="portal-review">
           <div>
             <span>
@@ -1174,12 +1209,27 @@ export function AcrossBridgePanel() {
           {recentBridgeActivity.error && <small>{recentBridgeActivity.error}</small>}
         </div>
       )}
+      {recentBridgeActivity?.trackingPaused &&
+        !recentBridgeActivity.isTerminal &&
+        !recentBridgeActivity.retryAcknowledged && (
+          <div className="portal-review-route">
+            <small>{t("bridgeRetryCheck")}</small>
+            <button
+              type="button"
+              className="portal-primary-action"
+              disabled={submitting}
+              onClick={() => void acknowledgeAcrossRetry(recentBridgeActivity)}
+            >
+              {t("bridgeAllowRetry")}
+            </button>
+          </div>
+        )}
       {error && (
         <p className="portal-error" role="alert">
           {error}
         </p>
       )}
-      {reviewing ? (
+      {activeReview ? (
         <button
           className="portal-primary-action"
           type="button"

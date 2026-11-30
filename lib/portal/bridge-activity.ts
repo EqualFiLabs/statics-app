@@ -32,6 +32,7 @@ export type BridgeActivity = Readonly<{
   lookupUntil?: number;
   isTerminal?: boolean;
   trackingPaused?: boolean;
+  retryAcknowledged?: boolean;
   solanaExecutionToken?: string;
   fillTxnRef?: string;
   fillChainId?: number;
@@ -121,6 +122,7 @@ export function bridgeActivityNeedsRefresh(activity: BridgeActivity) {
 
 function saveBridgeUpdate(activity: BridgeActivity, update: Partial<BridgeActivity>) {
   const current = readBridgeActivity().find((item) => item.id === activity.id) ?? activity;
+  if (current.orderId && current.isTerminal) return current;
   if (
     Object.entries(update).every(([key, value]) => current[key as keyof BridgeActivity] === value)
   ) {
@@ -160,6 +162,7 @@ async function recoverSolanaExecution(activity: BridgeActivity): Promise<Partial
   // A retry reports the same confirmed signature. It never sends the transaction again.
   const response = await fetch("/api/across/execute", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ orderId, txnRef: depositTxnRef, executionToken: solanaExecutionToken }),
   });
@@ -185,24 +188,24 @@ async function recoverSolanaExecution(activity: BridgeActivity): Promise<Partial
 }
 
 async function refreshAcrossOrder(activity: BridgeActivity) {
-  const response = await fetch(
-    `/api/across/status?orderId=${encodeURIComponent(activity.orderId!)}`,
-    { cache: "no-store" }
-  );
-  const body = acrossRecord(await response.json().catch(() => null));
-  if (response.status === 404 && acrossErrorCode(body) === "not_found.transfer") {
-    if (activity.lookupUntil !== undefined && Date.now() > activity.lookupUntil) {
-      return saveBridgeUpdate(activity, {
-        status: "attention",
-        trackingPaused: true,
-        error:
-          "Across has not indexed this order. Use the transaction reference or order ID to check it before retrying.",
-      });
-    }
-    const recovery = await recoverSolanaExecution(activity);
-    return saveBridgeUpdate(activity, recovery);
+  const lookupExpired = activity.lookupUntil !== undefined && Date.now() > activity.lookupUntil;
+  const [response, recovery] = await Promise.all([
+    fetch(`/api/across/status?orderId=${encodeURIComponent(activity.orderId!)}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null),
+    lookupExpired ? Promise.resolve({}) : recoverSolanaExecution(activity).catch(() => ({})),
+  ]);
+  const body = acrossRecord(await response?.json().catch(() => null));
+  if (response?.status === 404 && acrossErrorCode(body) === "not_found.transfer" && lookupExpired) {
+    return saveBridgeUpdate(activity, {
+      status: "attention",
+      trackingPaused: true,
+      error:
+        "Across has not indexed this order. Check the transaction reference or order ID before retrying.",
+    });
   }
-  if (!response.ok) return activity;
+  if (!response?.ok) return saveBridgeUpdate(activity, recovery);
 
   const state = acrossRecord(body.status);
   const status: BridgeActivityStatus | undefined =
@@ -229,6 +232,7 @@ async function refreshAcrossOrder(activity: BridgeActivity) {
     status,
     isTerminal: state.isTerminal,
     trackingPaused: false,
+    retryAcknowledged: undefined,
     error:
       (status === "failed" || status === "expired" || status === "refunded") &&
       typeof state.description === "string"
@@ -243,11 +247,10 @@ async function refreshAcrossOrder(activity: BridgeActivity) {
       : {}),
     ...(state.isTerminal ? { solanaExecutionToken: undefined } : {}),
   };
-  const recovery =
-    status === "pending" && !state.isTerminal
-      ? await recoverSolanaExecution({ ...activity, ...update }).catch(() => ({}))
-      : {};
-  return saveBridgeUpdate(activity, { ...update, ...recovery });
+  return saveBridgeUpdate(activity, {
+    ...update,
+    ...(!state.isTerminal && status === "pending" ? recovery : {}),
+  });
 }
 
 export function refreshBridgeActivity(activity: BridgeActivity): Promise<BridgeActivity> {
@@ -263,6 +266,14 @@ export function refreshBridgeActivity(activity: BridgeActivity): Promise<BridgeA
     .finally(() => refreshes.delete(activity.id));
   refreshes.set(activity.id, refresh);
   return refresh;
+}
+
+export async function acknowledgeAcrossRetry(activity: BridgeActivity) {
+  if (!activity.orderId || !activity.trackingPaused || activity.isTerminal) return;
+  const current = await refreshBridgeActivity(activity);
+  if (current.trackingPaused && !current.isTerminal) {
+    saveBridgeUpdate(current, { retryAcknowledged: true });
+  }
 }
 
 async function refreshLegacyBridge(activity: BridgeActivity) {

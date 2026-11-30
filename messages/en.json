@@ -1059,6 +1059,8 @@
     "bridgeRefundOption": "Possible refund: {token} on {chain} to {address}",
     "bridgeNoRefund": "Across did not quote a refund path for this route.",
     "bridgeOrderId": "Across order",
+    "bridgeRetryCheck": "Check the original transaction or order before starting another transfer. A new transfer can move funds again.",
+    "bridgeAllowRetry": "Allow a new transfer",
     "latestBridge": "Latest bridge",
     "refresh": "Refresh",
     "bridging": "Bridging…",

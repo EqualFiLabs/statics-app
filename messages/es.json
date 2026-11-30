@@ -1059,6 +1059,8 @@
     "bridgeRefundOption": "Posible reembolso: {token} en {chain} a {address}",
     "bridgeNoRefund": "Across no cotizó una vía de reembolso para esta ruta.",
     "bridgeOrderId": "Orden de Across",
+    "bridgeRetryCheck": "Comprueba la transacción u orden original antes de iniciar otra transferencia. Una nueva transferencia puede mover fondos de nuevo.",
+    "bridgeAllowRetry": "Permitir una nueva transferencia",
     "latestBridge": "Último puente",
     "refresh": "Actualizar",
     "bridging": "Enviando por puente…",

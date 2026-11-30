@@ -3,7 +3,7 @@ import type { Hex } from "viem";
 
 import { AcrossBridgePanel } from "@/components/portal/AcrossBridgePanel";
 import { readAcrossV1Quote, type AcrossTransferTerms } from "@/lib/portal/across-v1";
-import { readBridgeActivity } from "@/lib/portal/bridge-activity";
+import { readBridgeActivity, writeBridgeActivity } from "@/lib/portal/bridge-activity";
 import type { ProtocolTransactionRequest } from "@/lib/protocol/transactions";
 import { defaultWalletState, WalletContext } from "@/providers/wallet-context";
 import {
@@ -154,4 +154,39 @@ it("keeps the LayerZero EVE route selectable when Across discovery is unavailabl
   );
   expect(screen.getAllByText("LayerZero OFT").length).toBeGreaterThan(0);
   expect(network.mock.calls.some(([url]) => String(url).endsWith("/quote"))).toBe(false);
+});
+
+it("polls every active order for the wallet on the Bridge tab", async () => {
+  for (const [index, id] of [orderId, depositHash].entries()) {
+    writeBridgeActivity({
+      id,
+      orderId: id,
+      wallet: depositor,
+      originChainId: 8_453,
+      destinationChainId: 4_663,
+      inputSymbol: "USDC",
+      outputSymbol: "USDG",
+      amount: "1",
+      depositTxnRef: "",
+      status: "submitted",
+      createdAt: index,
+    });
+  }
+  const network = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    return Response.json(
+      String(url).includes("/status?") ? { status: { state: "pending", isTerminal: false } } : [],
+      { status: 200 }
+    );
+  });
+  vi.stubGlobal("fetch", network);
+  renderPanel();
+
+  await waitFor(() => {
+    expect(network.mock.calls.map(([url]) => String(url))).toEqual(
+      expect.arrayContaining([
+        `/api/across/status?orderId=${orderId}`,
+        `/api/across/status?orderId=${depositHash}`,
+      ])
+    );
+  });
 });
