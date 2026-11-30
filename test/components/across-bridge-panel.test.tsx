@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Hex } from "viem";
 
+import { ACROSS_SOLANA_CHAIN_ID } from "@/lib/portal/across";
 import { AcrossBridgePanel } from "@/components/portal/AcrossBridgePanel";
 import { readAcrossV1Quote, type AcrossTransferTerms } from "@/lib/portal/across-v1";
 import { readBridgeActivity, writeBridgeActivity } from "@/lib/portal/bridge-activity";
@@ -13,18 +14,25 @@ import {
   originToken,
   orderId,
   providerQuote,
+  solanaWallet,
 } from "@/test/portal/across-fixtures";
 import { fireEvent, render, screen, waitFor, within } from "@/test/render";
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  execute: vi.fn(),
+  solanaAddress: undefined as string | undefined,
+}));
 vi.mock("@/lib/protocol/transactions", () => ({ executeProtocolTransaction: mocks.execute }));
 vi.mock("@/hooks/useSolanaAssets", () => ({
-  useSolanaAssets: () => ({ wallet: undefined }),
+  useSolanaAssets: () => ({
+    wallet: mocks.solanaAddress ? { address: mocks.solanaAddress } : undefined,
+  }),
 }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  mocks.solanaAddress = undefined;
   window.localStorage.clear();
 });
 
@@ -156,13 +164,14 @@ it("keeps the LayerZero EVE route selectable when Across discovery is unavailabl
   expect(network.mock.calls.some(([url]) => String(url).endsWith("/quote"))).toBe(false);
 });
 
-it("polls every active order for the wallet on the Bridge tab", async () => {
+it("polls both connected wallets even when the Bridge tab selects an EVM origin", async () => {
+  mocks.solanaAddress = solanaWallet;
   for (const [index, id] of [orderId, depositHash].entries()) {
     writeBridgeActivity({
       id,
       orderId: id,
-      wallet: depositor,
-      originChainId: 8_453,
+      wallet: index === 0 ? depositor : solanaWallet,
+      originChainId: index === 0 ? 8_453 : ACROSS_SOLANA_CHAIN_ID,
       destinationChainId: 4_663,
       inputSymbol: "USDC",
       outputSymbol: "USDG",

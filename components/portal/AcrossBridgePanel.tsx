@@ -417,11 +417,21 @@ export function AcrossBridgePanel() {
     destinationTokenTouched,
   ]);
 
+  const evmWalletAddress = wallet.address?.toLowerCase();
+  const solanaWalletAddress = solana.wallet?.address;
   useEffect(() => {
-    if (!depositor) return;
+    if (!evmWalletAddress && !solanaWalletAddress) return;
     const refresh = () => {
-      for (const [index, activity] of readBridgeActivity(depositor).entries()) {
-        if ((activity.orderId || index === 0) && bridgeActivityNeedsRefresh(activity)) {
+      const latest = depositor ? readBridgeActivity(depositor)[0] : undefined;
+      for (const activity of readBridgeActivity()) {
+        const connected =
+          activity.originChainId === ACROSS_SOLANA_CHAIN_ID
+            ? activity.wallet === solanaWalletAddress
+            : activity.wallet.toLowerCase() === evmWalletAddress;
+        if (
+          (activity.orderId ? connected : activity.id === latest?.id) &&
+          bridgeActivityNeedsRefresh(activity)
+        ) {
           void refreshBridgeActivity(activity);
         }
       }
@@ -429,7 +439,7 @@ export function AcrossBridgePanel() {
     refresh();
     const interval = window.setInterval(refresh, 10_000);
     return () => window.clearInterval(interval);
-  }, [depositor]);
+  }, [depositor, evmWalletAddress, solanaWalletAddress]);
 
   const requestQuote = async (signal?: AbortSignal) => {
     if (!terms) throw new Error("Bridge quote inputs are incomplete.");
