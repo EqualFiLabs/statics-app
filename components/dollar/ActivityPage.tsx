@@ -15,6 +15,7 @@ import {
 import { getFundingNetwork } from "@/lib/funding-networks";
 import { ACROSS_SOLANA_CHAIN_ID } from "@/lib/portal/across";
 import {
+  bridgeActivityNeedsRefresh,
   readBridgeActivity,
   refreshBridgeActivity,
   subscribeBridgeActivity,
@@ -152,10 +153,13 @@ function protocolItem(activity: ProtocolActivity, suppressExplorer = false): Uni
 function bridgeItem(activity: BridgeActivity): UnifiedActivity {
   const confirmed = activity.status === "filled";
   const failed = ["expired", "refunded", "failed"].includes(activity.status);
-  const reference = activity.fillTxnRef ?? activity.depositTxnRef;
-  const referenceChainId = activity.fillTxnRef
-    ? activity.destinationChainId
-    : activity.originChainId;
+  const reference =
+    activity.refundTxnRef ?? activity.fillTxnRef ?? (activity.depositTxnRef || undefined);
+  const referenceChainId = activity.refundTxnRef
+    ? (activity.refundChainId ?? activity.originChainId)
+    : activity.fillTxnRef
+      ? (activity.fillChainId ?? activity.destinationChainId)
+      : activity.originChainId;
   return {
     id: `bridge:${activity.id}`,
     label: `Bridge ${activity.inputSymbol} to ${activity.outputSymbol}`,
@@ -167,12 +171,16 @@ function bridgeItem(activity: BridgeActivity): UnifiedActivity {
         : activity.status.charAt(0).toUpperCase() + activity.status.slice(1),
     statusClass: confirmed ? "confirmed" : failed ? "failed" : "submitted",
     createdAt: activity.createdAt,
-    reference,
-    explorerUrl:
-      referenceChainId === ACROSS_SOLANA_CHAIN_ID
+    reference: reference ?? activity.orderId,
+    explorerUrl: reference
+      ? referenceChainId === ACROSS_SOLANA_CHAIN_ID
         ? `https://solscan.io/tx/${reference}`
-        : evmExplorerUrl(referenceChainId, reference),
-    originalReference: activity.fillTxnRef ? activity.depositTxnRef : undefined,
+        : evmExplorerUrl(referenceChainId, reference)
+      : undefined,
+    originalReference:
+      activity.fillTxnRef || activity.refundTxnRef
+        ? activity.depositTxnRef || undefined
+        : undefined,
     error: activity.error,
   };
 }
@@ -301,7 +309,9 @@ export function ActivityPage() {
           item.originChainId === ACROSS_SOLANA_CHAIN_ID ? item.wallet : item.wallet.toLowerCase();
         if (
           identities.has(identity) &&
-          ["submitted", "pending", "received"].includes(item.status)
+          (item.orderId
+            ? bridgeActivityNeedsRefresh(item)
+            : ["submitted", "pending", "received"].includes(item.status))
         ) {
           void refreshBridgeActivity(item);
         }

@@ -1,79 +1,63 @@
-const ACROSS_API_BASE = "https://app.across.to/api";
+const ACROSS_LEGACY_BASE = "https://app.across.to/api";
+const ACROSS_V1_BASE = "https://api.across.to/v1";
 
-type AcrossConfig = { apiKey: string; integratorId: string };
-export type AcrossResult =
+type AcrossResult =
   { ok: true; status: number; payload: unknown } | { ok: false; status: number; payload: unknown };
 
-export function resolveAcrossConfig(
-  environment: Record<string, string | undefined> = process.env
-): AcrossConfig {
-  const apiKey = environment.ACROSS_API_KEY?.trim() || "";
-  const integratorId = environment.ACROSS_INTEGRATOR_ID?.trim() || "";
-  if (!apiKey || !/^0x[0-9a-fA-F]{4}$/.test(integratorId)) {
-    throw new Error(
-      "ACROSS_API_KEY and a 2-byte ACROSS_INTEGRATOR_ID must be configured in the server environment."
-    );
-  }
-  return { apiKey, integratorId };
-}
-
-async function responsePayload(response: Response) {
-  const text = await response.text().catch(() => "");
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return { error: "AcrossApiInvalidJson", detail: text.slice(0, 500) };
-  }
-}
-
-export async function callAcross(
-  pathname: string,
-  params: Record<string, string>
+async function requestAcross(
+  url: URL,
+  key: string | undefined,
+  options: { body?: unknown; signal?: AbortSignal } = {}
 ): Promise<AcrossResult> {
-  let credentials: AcrossConfig;
-  try {
-    credentials = resolveAcrossConfig();
-  } catch (error) {
+  if (!key?.trim()) {
     return {
       ok: false,
       status: 503,
-      payload: {
-        error: "AcrossNotConfigured",
-        detail: error instanceof Error ? error.message : "Across is not configured.",
-      },
+      payload: { error: "Across is not configured for this request." },
     };
   }
-  const url = new URL(`${ACROSS_API_BASE}${pathname}`);
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  if (pathname !== "/deposit/status") {
-    url.searchParams.set("integratorId", credentials.integratorId);
-  }
   try {
+    const timeout = AbortSignal.timeout(12_000);
     const response = await fetch(url, {
+      method: options.body === undefined ? "GET" : "POST",
       headers: {
         accept: "application/json",
-        authorization: `Bearer ${credentials.apiKey}`,
+        authorization: `Bearer ${key.trim()}`,
+        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
       },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       cache: "no-store",
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
-    const payload = await responsePayload(response);
-    if (!response.ok || !payload) {
+    const payload: unknown = await response.json().catch(() => null);
+    if (payload === null) {
       return {
         ok: false,
         status: response.ok ? 502 : response.status,
-        payload: payload ?? { error: "AcrossApiEmptyResponse" },
+        payload: { error: "Across returned an invalid response." },
       };
     }
-    return { ok: true, status: response.status, payload };
-  } catch (error) {
-    return {
-      ok: false,
-      status: 502,
-      payload: {
-        error: "AcrossNetworkError",
-        detail: error instanceof Error ? error.message : "Could not reach Across.",
-      },
-    };
+    return response.ok
+      ? { ok: true, status: response.status, payload }
+      : { ok: false, status: response.status, payload };
+  } catch {
+    return { ok: false, status: 502, payload: { error: "Could not reach Across." } };
   }
+}
+
+type V1Path = "/capabilities" | "/quotes" | `/quotes/${string}/executions` | `/transfers/${string}`;
+
+export function callAcrossV1(
+  path: V1Path,
+  options: { params?: URLSearchParams; body?: unknown; signal?: AbortSignal } = {}
+) {
+  const url = new URL(`${ACROSS_V1_BASE}${path}`);
+  if (options.params) url.search = options.params.toString();
+  return requestAcross(url, process.env.ACROSS_V1_API_KEY, options);
+}
+
+export function getLegacyAcrossStatus(depositTxnRef: string, signal?: AbortSignal) {
+  const url = new URL(`${ACROSS_LEGACY_BASE}/deposit/status`);
+  url.searchParams.set("depositTxnRef", depositTxnRef);
+  return requestAcross(url, process.env.ACROSS_API_KEY, { signal });
 }

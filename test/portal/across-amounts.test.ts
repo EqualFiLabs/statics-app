@@ -1,88 +1,100 @@
+// @vitest-environment node
+
+import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
+import { decodeFunctionData, erc20Abi } from "viem";
 
-import { defaultDestinationToken, withEveToken } from "@/components/portal/AcrossBridgePanel";
-import { parseAcrossAmount } from "@/lib/portal/across";
+import { readAcrossActions } from "@/lib/portal/across-actions";
+import {
+  buildAcrossSolanaTransaction,
+  readAcrossSolanaSignature,
+} from "@/lib/portal/across-solana";
+import { isWorseAcrossQuote, readAcrossV1Quote } from "@/lib/portal/across-v1";
+import {
+  approval,
+  evmDeposit,
+  evmTerms,
+  providerQuote,
+  solanaActions,
+  solanaTerms,
+  spender,
+} from "@/test/portal/across-fixtures";
 
-describe("parseAcrossAmount", () => {
-  it("reads the shapes Across actually returns", () => {
-    expect(parseAcrossAmount("1000000")).toBe(1_000_000n);
-    expect(parseAcrossAmount("0x0f4240")).toBe(1_000_000n);
-    expect(parseAcrossAmount(1_000_000)).toBe(1_000_000n);
-    expect(parseAcrossAmount(1_000_000n)).toBe(1_000_000n);
+describe("Across v1 pricing and execution", () => {
+  it("requires a new review for a reduced floor, higher fee or changed refund path", () => {
+    const price = readAcrossV1Quote(providerQuote(), evmTerms);
+    expect(isWorseAcrossQuote(price, { ...price, minimumAmount: "969999" })).toBe(true);
+    expect(isWorseAcrossQuote(price, { ...price, feeAmount: "20001" })).toBe(true);
+    expect(isWorseAcrossQuote(price, { ...price, refunds: [] })).toBe(true);
+    expect(isWorseAcrossQuote(price, { ...price, outputAmount: "980001" })).toBe(false);
   });
 
-  // The crash this exists to prevent: fees.total arrives as an object while
-  // outputAmount beside it is a plain string, and BigInt() on the object throws
-  // during render, taking the panel down through the error boundary.
-  it("unwraps an amount carried inside an object", () => {
-    expect(parseAcrossAmount({ amount: "2500", amountUsd: "2.50" })).toBe(2_500n);
-    expect(parseAcrossAmount({ total: 42 })).toBe(42n);
-    expect(parseAcrossAmount({ value: "0x10" })).toBe(16n);
+  it("constructs only exact approvals and preserves the ordered reset and deposit", () => {
+    const plan = readAcrossActions(
+      [{ ...approval, id: "approval-reset", amount: "0" }, approval, evmDeposit],
+      evmTerms
+    );
+    expect(plan.kind).toBe("evm");
+    if (plan.kind !== "evm") return;
+    expect(
+      plan.approvals.map(({ data }) => decodeFunctionData({ abi: erc20Abi, data }).args)
+    ).toEqual([
+      [spender, 0n],
+      [spender, 1_000_000n],
+    ]);
+    expect(plan.deposit).toMatchObject({ to: spender, data: evmDeposit.data, value: 0n });
   });
 
-  it("returns null instead of throwing on anything it cannot read", () => {
-    for (const value of [
-      undefined,
-      null,
-      "",
-      "abc",
-      "1.5",
-      -1,
-      1.5,
-      {},
-      { amount: "not a number" },
-      { amount: { amount: "1" } },
-      [],
-    ]) {
-      expect(parseAcrossAmount(value), JSON.stringify(value) ?? "undefined").toBeNull();
-    }
-  });
-});
-
-describe("defaultDestinationToken", () => {
-  // Across's real Robinhood list, in the order the API returns it.
-  const robinhood = [
-    { chainId: 4663, address: "0x0Bd7", name: "Wrapped Ether", symbol: "WETH", decimals: 18 },
-    { chainId: 4663, address: "0x0000", name: "Ether", symbol: "ETH", decimals: 18 },
-    { chainId: 4663, address: "0x5fc5", name: "Global Dollar", symbol: "USDG", decimals: 6 },
-  ];
-
-  // Sending ETH and receiving WETH is a swap nobody asked for, and taking the
-  // first entry produced exactly that because WETH leads the list.
-  it("receives the same asset that was sent", () => {
-    expect(defaultDestinationToken(robinhood, "ETH")).toBe("0x0000");
-    expect(defaultDestinationToken(robinhood, "WETH")).toBe("0x0Bd7");
-  });
-
-  it("prefers the dollar when the sent asset does not exist there", () => {
-    expect(defaultDestinationToken(robinhood, "DAI")).toBe("0x5fc5");
-    expect(defaultDestinationToken(robinhood, undefined)).toBe("0x5fc5");
-  });
-
-  it("falls back to the first token only when nothing matches", () => {
-    const sparse = [{ chainId: 1, address: "0xabc", name: "Token", symbol: "TKN", decimals: 18 }];
-    expect(defaultDestinationToken(sparse, "ETH")).toBe("0xabc");
-    expect(defaultDestinationToken([], "ETH")).toBe("");
-  });
-
-  it("selects the canonical EVE representation injected for the paired destination", () => {
-    const tokens = withEveToken(robinhood, 4_663);
-    expect(defaultDestinationToken(tokens, "EVE")).toBe(
-      "0x12Fa0ec31BE30677Fa38274b3AFBc2A0fCE7648F"
+  it("rejects excess allowances and unexpected native token value", () => {
+    expect(() =>
+      readAcrossActions([{ ...approval, amount: "1000001" }, evmDeposit], evmTerms)
+    ).toThrow(/action plan/);
+    expect(() => readAcrossActions([{ ...evmDeposit, value: "1" }], evmTerms)).toThrow(
+      /action plan/
     );
   });
-});
 
-describe("withEveToken", () => {
-  it("adds EVE only on deployed chains and deduplicates by deployed address", () => {
-    expect(withEveToken([], 8_453)).toEqual([
-      expect.objectContaining({
-        chainId: 8_453,
-        address: "0xe7D192e52Fa418236d6EEcf7D5Eb38dA9Dd11ba3",
-        symbol: "EVE",
-      }),
-    ]);
-    expect(withEveToken(withEveToken([], 8_453), 8_453)).toHaveLength(1);
-    expect(withEveToken([], 1)).toEqual([]);
+  it("requires a valid Solana wallet-paid action and reporting step", () => {
+    const [send, submit] = solanaActions();
+    expect(readAcrossActions([send, submit], solanaTerms)).toMatchObject({ kind: "solana" });
+    expect(() => readAcrossActions([send], solanaTerms)).toThrow(/action plan/);
+    expect(() =>
+      readAcrossActions([send, { ...submit, inputs: ["wrong-action"] }], solanaTerms)
+    ).toThrow(/action plan/);
+    expect(() =>
+      readAcrossActions([{ ...send, feePayer: solanaTerms.inputToken }, submit], solanaTerms)
+    ).toThrow(/action plan/);
+  });
+
+  it("builds the wallet-paid Solana message and verifies the returned signed message", () => {
+    const wallet = Keypair.generate();
+    const payer = wallet.publicKey.toBase58();
+    const [send, submit] = solanaActions();
+    const plan = readAcrossActions(
+      [
+        {
+          ...send,
+          feePayer: payer,
+          instructions: [
+            {
+              programId: solanaTerms.inputToken,
+              accounts: [{ address: payer, role: "writable_signer" }],
+              data: "AQA=",
+            },
+          ],
+        },
+        submit,
+      ],
+      { ...solanaTerms, depositor: payer }
+    );
+    if (plan.kind !== "solana") throw new Error("Expected a Solana action.");
+    const unsigned = buildAcrossSolanaTransaction(plan, Keypair.generate().publicKey.toBase58());
+    expect(unsigned.message.staticAccountKeys[0]?.toBase58()).toBe(payer);
+    const signed = VersionedTransaction.deserialize(unsigned.serialize());
+    signed.sign([wallet]);
+    expect(readAcrossSolanaSignature(unsigned, signed.serialize())).toMatch(
+      /^[1-9A-HJ-NP-Za-km-z]{86,88}$/
+    );
+    expect(() => readAcrossSolanaSignature(unsigned, unsigned.serialize())).toThrow(/unsigned/);
   });
 });

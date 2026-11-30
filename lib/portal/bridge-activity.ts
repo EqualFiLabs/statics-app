@@ -1,5 +1,11 @@
 "use client";
 
+import { Connection } from "@solana/web3.js";
+
+import { ACROSS_SOLANA_CHAIN_ID, acrossError } from "@/lib/portal/across";
+import { acrossErrorCode, acrossRecord, sameAcrossAddress } from "@/lib/portal/across-v1";
+import { SOLANA_MAINNET_RPC_URL } from "@/lib/solana-wallet";
+
 export type BridgeActivityStatus =
   "submitted" | "pending" | "received" | "filled" | "attention" | "expired" | "refunded" | "failed";
 
@@ -19,8 +25,18 @@ export type BridgeActivity = Readonly<{
   provider?: BridgeProvider;
   recipient?: string;
   amountRaw?: string;
+  inputToken?: string;
+  outputToken?: string;
   guid?: string;
+  orderId?: string;
+  lookupUntil?: number;
+  isTerminal?: boolean;
+  trackingPaused?: boolean;
+  solanaExecutionToken?: string;
   fillTxnRef?: string;
+  fillChainId?: number;
+  refundTxnRef?: string;
+  refundChainId?: number;
   error?: string;
 }>;
 
@@ -63,7 +79,9 @@ export function readBridgeActivity(wallet?: string): BridgeActivity[] {
         .slice(0, 50);
       activityCache = { raw, value: all };
     }
-    return wallet ? all.filter((item) => item.wallet.toLowerCase() === wallet.toLowerCase()) : all;
+    return wallet
+      ? all.filter((item) => sameAcrossAddress(item.wallet, wallet, item.originChainId))
+      : all;
   } catch {
     return [];
   }
@@ -91,8 +109,163 @@ export function subscribeBridgeActivity(listener: () => void) {
   };
 }
 
-export async function refreshBridgeActivity(activity: BridgeActivity) {
-  if (["filled", "expired", "refunded", "failed"].includes(activity.status)) return activity;
+const terminalStatuses = new Set<BridgeActivityStatus>(["filled", "expired", "refunded", "failed"]);
+const refreshes = new Map<string, Promise<BridgeActivity>>();
+let solanaConnection: Connection | undefined;
+
+export function bridgeActivityNeedsRefresh(activity: BridgeActivity) {
+  return activity.orderId
+    ? !activity.isTerminal && !activity.trackingPaused
+    : !terminalStatuses.has(activity.status);
+}
+
+function saveBridgeUpdate(activity: BridgeActivity, update: Partial<BridgeActivity>) {
+  const current = readBridgeActivity().find((item) => item.id === activity.id) ?? activity;
+  if (
+    Object.entries(update).every(([key, value]) => current[key as keyof BridgeActivity] === value)
+  ) {
+    return current;
+  }
+  const next = { ...current, ...update };
+  writeBridgeActivity(next);
+  return next;
+}
+
+async function recoverSolanaExecution(activity: BridgeActivity): Promise<Partial<BridgeActivity>> {
+  const { orderId, solanaExecutionToken, depositTxnRef, originChainId } = activity;
+  if (!solanaExecutionToken || !depositTxnRef || originChainId !== ACROSS_SOLANA_CHAIN_ID)
+    return {};
+  solanaConnection ??= new Connection(SOLANA_MAINNET_RPC_URL, "confirmed");
+  const {
+    value: [signature],
+  } = await solanaConnection.getSignatureStatuses([depositTxnRef], {
+    searchTransactionHistory: true,
+  });
+  if (!signature) return {};
+  if (signature.err) {
+    return {
+      status: "failed",
+      isTerminal: true,
+      solanaExecutionToken: undefined,
+      error: "The Across transaction reverted on Solana.",
+    };
+  }
+  if (
+    signature.confirmationStatus !== "confirmed" &&
+    signature.confirmationStatus !== "finalized"
+  ) {
+    return {};
+  }
+
+  // A retry reports the same confirmed signature. It never sends the transaction again.
+  const response = await fetch("/api/across/execute", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ orderId, txnRef: depositTxnRef, executionToken: solanaExecutionToken }),
+  });
+  if (response.ok)
+    return {
+      status: "pending",
+      solanaExecutionToken: undefined,
+      trackingPaused: false,
+      error: undefined,
+    };
+  const body: unknown = await response.json().catch(() => null);
+  const code = acrossErrorCode(body);
+  const retryable =
+    response.status >= 500 ||
+    response.status === 429 ||
+    code === "conflict.submission_state_unknown" ||
+    code === "execution.tx_report_unverified";
+  return {
+    status: "attention",
+    error: acrossError(body, "Across has not accepted the Solana transaction reference."),
+    ...(retryable ? {} : { solanaExecutionToken: undefined }),
+  };
+}
+
+async function refreshAcrossOrder(activity: BridgeActivity) {
+  const response = await fetch(
+    `/api/across/status?orderId=${encodeURIComponent(activity.orderId!)}`,
+    { cache: "no-store" }
+  );
+  const body = acrossRecord(await response.json().catch(() => null));
+  if (response.status === 404 && acrossErrorCode(body) === "not_found.transfer") {
+    if (activity.lookupUntil !== undefined && Date.now() > activity.lookupUntil) {
+      return saveBridgeUpdate(activity, {
+        status: "attention",
+        trackingPaused: true,
+        error:
+          "Across has not indexed this order. Use the transaction reference or order ID to check it before retrying.",
+      });
+    }
+    const recovery = await recoverSolanaExecution(activity);
+    return saveBridgeUpdate(activity, recovery);
+  }
+  if (!response.ok) return activity;
+
+  const state = acrossRecord(body.status);
+  const status: BridgeActivityStatus | undefined =
+    state.state === "completed"
+      ? "filled"
+      : state.state === "refunded"
+        ? "refunded"
+        : state.state === "failed"
+          ? state.reason === "expired"
+            ? "expired"
+            : "failed"
+          : state.state === "pending"
+            ? "pending"
+            : undefined;
+  if (!status || typeof state.isTerminal !== "boolean") return activity;
+
+  const entries = Array.isArray(body.transactions) ? body.transactions.map(acrossRecord) : [];
+  const deposit = entries.find(
+    (entry) => entry.type === "deposit" && entry.chainId === activity.originChainId
+  );
+  const fill = entries.find((entry) => entry.type === "fill");
+  const refund = entries.find((entry) => entry.type === "refund");
+  const update: Partial<BridgeActivity> = {
+    status,
+    isTerminal: state.isTerminal,
+    trackingPaused: false,
+    error:
+      (status === "failed" || status === "expired" || status === "refunded") &&
+      typeof state.description === "string"
+        ? state.description
+        : undefined,
+    ...(typeof deposit?.txnRef === "string" ? { depositTxnRef: deposit.txnRef } : {}),
+    ...(typeof fill?.txnRef === "string" && typeof fill.chainId === "number"
+      ? { fillTxnRef: fill.txnRef, fillChainId: fill.chainId }
+      : {}),
+    ...(typeof refund?.txnRef === "string" && typeof refund.chainId === "number"
+      ? { refundTxnRef: refund.txnRef, refundChainId: refund.chainId }
+      : {}),
+    ...(state.isTerminal ? { solanaExecutionToken: undefined } : {}),
+  };
+  const recovery =
+    status === "pending" && !state.isTerminal
+      ? await recoverSolanaExecution({ ...activity, ...update }).catch(() => ({}))
+      : {};
+  return saveBridgeUpdate(activity, { ...update, ...recovery });
+}
+
+export function refreshBridgeActivity(activity: BridgeActivity): Promise<BridgeActivity> {
+  const inFlight = refreshes.get(activity.id);
+  if (inFlight) return inFlight;
+
+  const current = readBridgeActivity().find((item) => item.id === activity.id) ?? activity;
+  if (current.orderId ? current.isTerminal : terminalStatuses.has(current.status)) {
+    return Promise.resolve(current);
+  }
+  const refresh = (current.orderId ? refreshAcrossOrder(current) : refreshLegacyBridge(current))
+    .catch(() => current)
+    .finally(() => refreshes.delete(activity.id));
+  refreshes.set(activity.id, refresh);
+  return refresh;
+}
+
+async function refreshLegacyBridge(activity: BridgeActivity) {
   const layerZero = activity.provider === "layerzero";
   if (layerZero && (!activity.recipient || !activity.amountRaw)) return activity;
   const response = await fetch(
@@ -119,13 +292,10 @@ export async function refreshBridgeActivity(activity: BridgeActivity) {
   );
   const guid = typeof record.guid === "string" ? record.guid : undefined;
   const error = typeof record.error === "string" ? record.error : undefined;
-  const next = {
-    ...activity,
+  return saveBridgeUpdate(activity, {
     status,
     error,
     ...(fillTxnRef ? { fillTxnRef } : {}),
     ...(guid ? { guid } : {}),
-  };
-  updateBridgeActivity(activity.id, next);
-  return next;
+  });
 }

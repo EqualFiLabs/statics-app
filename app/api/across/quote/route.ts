@@ -1,171 +1,90 @@
-import { PublicKey } from "@solana/web3.js";
 import { NextResponse } from "next/server";
-import { isAddress } from "viem";
 
-import { ACROSS_SOLANA_CHAIN_ID, readAcrossDestination } from "@/lib/portal/across";
-import { MAX_PORTAL_SLIPPAGE_PERCENT, MIN_PORTAL_SLIPPAGE_PERCENT } from "@/lib/portal/slippage";
-import { callAcross } from "@/lib/server/across";
+import { readAcrossDestination } from "@/lib/portal/across";
+import { readAcrossActions } from "@/lib/portal/across-actions";
+import {
+  ACROSS_MAX_FEE_BPS,
+  ACROSS_TRACKING_GRACE_MS,
+  acrossOriginOperations,
+  acrossRecord,
+  isAcrossAddress,
+  isAcrossChainId,
+  readAcrossV1Quote,
+} from "@/lib/portal/across-v1";
+import { callAcrossV1 } from "@/lib/server/across";
+import { createAcrossExecutionToken } from "@/lib/server/across-execution";
 
 export const runtime = "nodejs";
 
-function isSolanaAddress(value: unknown) {
-  if (typeof value !== "string") return false;
-  try {
-    return new PublicKey(value).toBase58() === value;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Solana and EVM disagree about what an address is, so the check has to follow
- * the chain rather than the field name. Validating the recipient as EVM would
- * silently reject every bridge whose destination is Solana.
- */
-function addressValidForChain(value: string, chainId: number) {
-  return chainId === ACROSS_SOLANA_CHAIN_ID ? isSolanaAddress(value) : isAddress(value);
-}
-
-function tokensFrom(payload: unknown) {
-  if (Array.isArray(payload)) return payload;
-  if (
-    payload &&
-    typeof payload === "object" &&
-    Array.isArray((payload as { tokens?: unknown }).tokens)
-  ) {
-    return (payload as { tokens: unknown[] }).tokens;
-  }
-  return [];
-}
-
-type ResolvedToken = { address: string; symbol: string; decimals: number };
-
-/**
- * Confirms Across actually routes a token on a chain, and returns what Across
- * says the token is.
- *
- * The symbol and decimals come back from here rather than from the request, so
- * a caller cannot mislabel the destination asset in the quote it is shown.
- */
-function findToken(payload: unknown, chainId: number, address: string): ResolvedToken | null {
-  for (const item of tokensFrom(payload)) {
-    if (!item || typeof item !== "object") continue;
-    const token = item as Record<string, unknown>;
-    if (
-      Number(token.chainId) !== chainId ||
-      typeof token.address !== "string" ||
-      token.address.toLowerCase() !== address.toLowerCase() ||
-      typeof token.symbol !== "string" ||
-      !Number.isInteger(token.decimals)
-    ) {
-      continue;
-    }
-    return { address: token.address, symbol: token.symbol, decimals: Number(token.decimals) };
-  }
-  return null;
-}
-
 export async function POST(request: Request) {
-  const raw = await request.json().catch(() => null);
-  const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const originChainId = Number(body.originChainId);
-  const inputToken = typeof body.inputToken === "string" ? body.inputToken : "";
-  const amount = typeof body.amount === "string" ? body.amount : "";
-  const depositor = typeof body.depositor === "string" ? body.depositor : "";
-  const recipient = typeof body.recipient === "string" ? body.recipient : "";
-
-  // The Statics deployment stays the default destination, so a caller sending
-  // neither field still gets the bridge that existed before this route accepted
-  // a destination at all.
+  const body = acrossRecord(await request.json().catch(() => null));
+  const { originChainId, inputToken, amount, depositor, recipient } = body;
   const fallback = readAcrossDestination();
-  const destinationChainId =
-    body.destinationChainId === undefined
-      ? fallback.status === "configured"
-        ? fallback.chainId
-        : Number.NaN
-      : Number(body.destinationChainId);
+  const destinationChainId = body.destinationChainId ?? fallback.chainId;
   const outputToken =
-    typeof body.outputToken === "string"
-      ? body.outputToken
-      : fallback.status === "configured"
-        ? fallback.token
-        : "";
-
-  const slippagePercent = body.slippage === undefined ? undefined : Number(body.slippage);
+    body.outputToken ?? (fallback.status === "configured" ? fallback.token : null);
   if (
-    slippagePercent !== undefined &&
-    (!Number.isFinite(slippagePercent) ||
-      slippagePercent < MIN_PORTAL_SLIPPAGE_PERCENT ||
-      slippagePercent > MAX_PORTAL_SLIPPAGE_PERCENT)
-  ) {
-    return NextResponse.json({ error: "Invalid slippage tolerance." }, { status: 400 });
-  }
-
-  if (
-    !Number.isSafeInteger(originChainId) ||
-    originChainId <= 0 ||
-    !Number.isSafeInteger(destinationChainId) ||
-    destinationChainId <= 0 ||
+    !isAcrossChainId(originChainId) ||
+    !isAcrossChainId(destinationChainId) ||
     originChainId === destinationChainId ||
-    !inputToken ||
-    !outputToken ||
-    !/^[1-9][0-9]*$/.test(amount) ||
-    !addressValidForChain(depositor, originChainId) ||
-    !addressValidForChain(recipient, destinationChainId)
+    !isAcrossAddress(inputToken, originChainId) ||
+    !isAcrossAddress(depositor, originChainId) ||
+    !isAcrossAddress(outputToken, destinationChainId) ||
+    !isAcrossAddress(recipient, destinationChainId) ||
+    typeof amount !== "string" ||
+    !/^[1-9]\d{0,77}$/.test(amount) ||
+    BigInt(amount) >= 2n ** 256n
   ) {
     return NextResponse.json({ error: "Invalid Across quote parameters." }, { status: 400 });
   }
 
-  const [originTokens, destinationTokens] = await Promise.all([
-    callAcross("/swap/tokens", { chainId: String(originChainId) }),
-    callAcross("/swap/tokens", { chainId: String(destinationChainId) }),
-  ]);
-  if (!originTokens.ok) {
-    return NextResponse.json(originTokens.payload, { status: originTokens.status });
-  }
-  if (!destinationTokens.ok) {
-    return NextResponse.json(destinationTokens.payload, { status: destinationTokens.status });
-  }
-
-  if (!findToken(originTokens.payload, originChainId, inputToken)) {
-    return NextResponse.json(
-      { error: "Across does not support this origin token." },
-      { status: 400 }
-    );
-  }
-  const resolvedOutput = findToken(destinationTokens.payload, destinationChainId, outputToken);
-  if (!resolvedOutput) {
-    return NextResponse.json(
-      { error: "Across does not support this destination token." },
-      { status: 400 }
-    );
-  }
-
-  const result = await callAcross("/swap/approval", {
-    tradeType: "exactInput",
-    originChainId: String(originChainId),
-    destinationChainId: String(destinationChainId),
-    inputToken,
-    outputToken: resolvedOutput.address,
-    amount,
-    depositor,
-    recipient,
-    refundAddress: depositor,
-    refundOnOrigin: "true",
-    ...(slippagePercent === undefined ? {} : { slippage: String(slippagePercent / 100) }),
+  const operations = acrossOriginOperations(originChainId);
+  const evmOrigin = operations[0].ecosystem === "evm";
+  const result = await callAcrossV1("/quotes", {
+    signal: request.signal,
+    body: {
+      origin: { token: { chainId: originChainId, address: inputToken }, amount, depositor },
+      destination: { token: { chainId: destinationChainId, address: outputToken }, recipient },
+      amountType: "exact_input",
+      maxFee: { bps: ACROSS_MAX_FEE_BPS, fixedUsd: "0" },
+      capabilities: { operations },
+      authorizationPolicy: evmOrigin
+        ? { allowedTypes: ["approval"], approvalAmount: "exact" }
+        : { allowedTypes: ["spl_delegate"] },
+    },
   });
-  return NextResponse.json(
-    result.ok
-      ? {
-          quote: result.payload,
-          destination: {
-            chainId: destinationChainId,
-            token: resolvedOutput.address,
-            symbol: resolvedOutput.symbol,
-            decimals: resolvedOutput.decimals,
-          },
-        }
-      : result.payload,
-    { status: result.status }
-  );
+  if (!result.ok) return NextResponse.json(result.payload, { status: result.status });
+
+  try {
+    const terms = {
+      originChainId,
+      destinationChainId,
+      inputToken,
+      outputToken,
+      amount,
+      depositor,
+      recipient,
+    };
+    const quote = readAcrossV1Quote(result.payload, terms);
+    const plan = readAcrossActions(quote.nextActions, terms);
+    return NextResponse.json(
+      {
+        quote,
+        ...(plan.kind === "solana"
+          ? {
+              executionToken: createAcrossExecutionToken(
+                quote.orderId,
+                quote.originValidUntil + ACROSS_TRACKING_GRACE_MS
+              ),
+            }
+          : {}),
+      },
+      { headers: { "cache-control": "no-store" } }
+    );
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Across returned an invalid quote." },
+      { status: 502 }
+    );
+  }
 }

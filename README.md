@@ -155,8 +155,8 @@ Server-only configuration:
 - `UNISWAP_INTEGRATOR_FEE_RECIPIENT`
 - `UNISWAP_INTEGRATOR_FEE_BIPS`
 - `JUPITER_API_KEY`
-- `ACROSS_API_KEY`
-- `ACROSS_INTEGRATOR_ID`
+- `ACROSS_V1_API_KEY` for current Across transfers
+- `ACROSS_API_KEY` for tracking legacy Across deposits
 - `EVE_BASE_RPC_URL`
 - `EVE_ROBINHOOD_RPC_URL`
 - `STATICS_ROBINHOOD_TESTNET_RPC_URL`
@@ -167,6 +167,13 @@ Server-only configuration:
 
 The server integrations read these values only from their process environment. They are never
 copied into browser configuration.
+
+The Portal uses Across v1 for route discovery, exact-input quotes, execution reporting, and order
+tracking. Set a v1-enabled key before enabling this build. Keep the legacy key while browsers still
+hold bridge activity that only has a deposit transaction reference. Across v1 discovery determines
+direction and token availability. The Portal caps quoted USD value loss at 5%. The Across fee
+display excludes wallet-paid network gas. Before production rollout, verify authenticated
+Robinhood inbound and outbound quotes, and enabled Solana directions, with the configured v1 key.
 
 ### Local Robinhood mainnet fork
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import {
   createPublicClient,
@@ -8,31 +8,26 @@ import {
   encodeFunctionData,
   formatEther,
   formatUnits,
+  type Hex,
   getAddress,
   parseEventLogs,
 } from "viem";
 
-import {
-  SlippageInlineControl,
-  SlippageSettingsDialog,
-} from "@/components/portal/SlippageSettingsDialog";
-import { usePortalSlippage } from "@/hooks/usePortalSlippage";
 import { useSolanaAssets } from "@/hooks/useSolanaAssets";
-import { useWalletTokens } from "@/hooks/useWalletTokens";
-import { useDeployment } from "@/providers/deployment-context";
 import { getFundingNetwork } from "@/lib/funding-networks";
-import { writePortalSlippage } from "@/lib/portal/slippage";
+import { isWalletRejection } from "@/lib/dollar/transactions";
 import {
   ACROSS_SOLANA_CHAIN_ID,
   acrossError,
-  normalizeAcrossTransaction,
-  parseAcrossAmount,
+  type AcrossTransaction,
   readAcrossDestination,
   type AcrossChain,
   type AcrossToken,
 } from "@/lib/portal/across";
 import {
+  bridgeActivityNeedsRefresh,
   readBridgeActivity,
+  type BridgeActivity,
   refreshBridgeActivity,
   subscribeBridgeActivity,
   updateBridgeActivity,
@@ -51,7 +46,19 @@ import {
   isEveToken,
   type EveSendParam,
 } from "@/lib/portal/eve-bridge";
-import { decodeJupiterTransaction } from "@/lib/portal/solana";
+import { readAcrossActions } from "@/lib/portal/across-actions";
+import {
+  buildAcrossSolanaTransaction,
+  readAcrossSolanaSignature,
+} from "@/lib/portal/across-solana";
+import {
+  ACROSS_MAX_FEE_BPS,
+  ACROSS_TRACKING_GRACE_MS,
+  isWorseAcrossQuote,
+  sameAcrossAddress,
+  type AcrossTransferTerms,
+  type AcrossV1Quote,
+} from "@/lib/portal/across-v1";
 import { executeProtocolTransaction } from "@/lib/protocol/transactions";
 import { SOLANA_MAINNET_CHAIN } from "@/lib/solana-wallet";
 import { useWalletState, walletRecoveryAction } from "@/providers/wallet-context";
@@ -59,18 +66,9 @@ import { useAppLocale } from "@/i18n/client";
 import { parseLocalizedUnits } from "@/lib/i18n/amounts";
 
 type QuotePayload = {
-  quote?: {
-    approvalTxns?: unknown[];
-    swapTx?: unknown;
-    steps?: { bridge?: { inputAmount?: unknown; outputAmount?: unknown } };
-    fees?: { total?: unknown; totalMax?: unknown };
-    expectedFillTime?: number;
-    quoteExpiryTimestamp?: number;
-    outputAmount?: unknown;
-  };
-  destination?: { chainId: number; token: string; symbol: string; decimals: number };
-  error?: string;
-  detail?: string;
+  identity: string;
+  quote: AcrossV1Quote;
+  executionToken?: string;
 };
 
 type EveQuote = Readonly<{
@@ -88,40 +86,6 @@ async function json(response: Response): Promise<unknown> {
   } catch {
     return { error: text.slice(0, 500) };
   }
-}
-
-function tokenArray(payload: unknown): AcrossToken[] {
-  const rows = Array.isArray(payload)
-    ? payload
-    : payload &&
-        typeof payload === "object" &&
-        Array.isArray((payload as { tokens?: unknown }).tokens)
-      ? (payload as { tokens: unknown[] }).tokens
-      : [];
-  return rows.flatMap((item): AcrossToken[] => {
-    if (!item || typeof item !== "object") return [];
-    const token = item as Record<string, unknown>;
-    if (
-      !Number.isSafeInteger(Number(token.chainId)) ||
-      typeof token.address !== "string" ||
-      typeof token.name !== "string" ||
-      typeof token.symbol !== "string" ||
-      !Number.isInteger(token.decimals)
-    ) {
-      return [];
-    }
-    return [
-      {
-        chainId: Number(token.chainId),
-        address: token.address,
-        name: token.name,
-        symbol: token.symbol,
-        decimals: Number(token.decimals),
-        ...(typeof token.logoUrl === "string" ? { logoUrl: token.logoUrl } : {}),
-        ...(typeof token.priceUsd === "string" ? { priceUsd: token.priceUsd } : {}),
-      },
-    ];
-  });
 }
 
 function eveToken(chainId: number): AcrossToken | null {
@@ -144,7 +108,7 @@ export function withEveToken(tokens: readonly AcrossToken[], chainId: number): A
 }
 
 function selectedByAddress(tokens: readonly AcrossToken[], address: string) {
-  return tokens.find((token) => token.address.toLowerCase() === address.toLowerCase());
+  return tokens.find((token) => sameAcrossAddress(token.address, address, token.chainId));
 }
 
 function eveBridgeError(cause: unknown): string {
@@ -188,12 +152,9 @@ export function AcrossBridgePanel() {
   const locale = useAppLocale();
   const wallet = useWalletState();
   const solana = useSolanaAssets();
-  const slippage = usePortalSlippage();
   // The Statics deployment is where most people are heading, so it opens as the
   // destination -- but it is now a default rather than the only option.
   const staticsDestination = readAcrossDestination();
-  const { active } = useDeployment();
-  const walletTokens = useWalletTokens(wallet.fundingChainId, active.protocol ?? active.launch);
   const supportedEvmChains = useMemo(
     () => new Set(wallet.fundingNetworks.map((network) => network.chainId)),
     [wallet.fundingNetworks]
@@ -208,8 +169,14 @@ export function AcrossBridgePanel() {
     ],
     [wallet.fundingNetworks]
   );
-  const [chains, setChains] = useState<AcrossChain[]>(fallbackChains);
-  const [originChainId, setOriginChainId] = useState(wallet.fundingChainId);
+  const [catalogChains, setChains] = useState<AcrossChain[] | null>(null);
+  const chains = catalogChains ?? fallbackChains;
+  const [originChainId, setOriginChainId] = useState(() =>
+    wallet.fundingChainId !== staticsDestination.chainId
+      ? wallet.fundingChainId
+      : (wallet.fundingNetworks.find((network) => network.chainId !== staticsDestination.chainId)
+          ?.chainId ?? 8_453)
+  );
   const [destinationChainId, setDestinationChainId] = useState(staticsDestination.chainId);
   const [tokens, setTokens] = useState<AcrossToken[]>([]);
   const [tokenAddress, setTokenAddress] = useState("");
@@ -217,24 +184,38 @@ export function AcrossBridgePanel() {
   const [destinationTokenAddress, setDestinationTokenAddress] = useState("");
   const [destinationTokenTouched, setDestinationTokenTouched] = useState(false);
   const [amount, setAmount] = useState("");
-  const [quote, setQuote] = useState<QuotePayload | null>(null);
+  const [quoted, setQuote] = useState<QuotePayload | null>(null);
   const [eveQuote, setEveQuote] = useState<EveQuote | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [preparingEve, setPreparingEve] = useState(false);
   const [approvingEve, setApprovingEve] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [originCatalogError, setOriginCatalogError] = useState(false);
+  const [destinationCatalogError, setDestinationCatalogError] = useState(false);
+  const [loadedOriginPair, setLoadedOriginPair] = useState("");
+  const [loadedDestinationPair, setLoadedDestinationPair] = useState("");
+  const executing = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const originIsSolana = originChainId === ACROSS_SOLANA_CHAIN_ID;
   const destinationIsSolana = destinationChainId === ACROSS_SOLANA_CHAIN_ID;
+  const needsSolanaWallet = (originIsSolana || destinationIsSolana) && !solana.wallet;
+  const chainPair = `${originChainId}:${destinationChainId}`;
   const depositor = originIsSolana ? solana.wallet?.address : wallet.address;
   // Funds land on the destination chain, so the recipient has to be an address
   // that chain can actually hold -- an EVM address is unusable on Solana.
   const recipient = destinationIsSolana ? solana.wallet?.address : wallet.address;
-  const selectedToken = selectedByAddress(tokens, tokenAddress) ?? tokens[0];
+  const currentOriginTokens = tokens.filter((token) => token.chainId === originChainId);
+  const originOptions = withEveToken(currentOriginTokens, originChainId);
+  const currentDestinationTokens = destinationTokens.filter(
+    (token) => token.chainId === destinationChainId
+  );
+  const selectedToken =
+    selectedByAddress(originOptions, tokenAddress) ??
+    (loadedOriginPair === chainPair ? originOptions[0] : currentOriginTokens[0]);
   const selectedDestinationToken =
-    selectedByAddress(destinationTokens, destinationTokenAddress) ?? destinationTokens[0];
+    selectedByAddress(currentDestinationTokens, destinationTokenAddress) ??
+    currentDestinationTokens[0];
   const selectedEve = isEveToken(originChainId, selectedToken?.address);
   const eveDestination = selectedEve
     ? getEveBridgeDestination(originChainId, destinationChainId)
@@ -249,7 +230,7 @@ export function AcrossBridgePanel() {
     staticsDestination.chainName;
   const recentBridgeActivity = useSyncExternalStore(
     subscribeBridgeActivity,
-    () => readBridgeActivity(depositor ?? undefined)[0] ?? null,
+    () => (depositor ? (readBridgeActivity(depositor)[0] ?? null) : null),
     () => null
   );
 
@@ -260,162 +241,159 @@ export function AcrossBridgePanel() {
     rawAmount = 0n;
   }
 
+  const terms: AcrossTransferTerms | null =
+    selectedToken &&
+    selectedDestinationToken &&
+    rawAmount > 0n &&
+    depositor &&
+    recipient &&
+    originChainId !== destinationChainId
+      ? {
+          originChainId,
+          destinationChainId,
+          inputToken: selectedToken.address,
+          outputToken: selectedDestinationToken.address,
+          amount: rawAmount.toString(),
+          depositor,
+          recipient,
+        }
+      : null;
+  const identity = JSON.stringify([terms, originIsSolana ? null : wallet.chainId]);
+  const quote = quoted?.identity === identity ? quoted : null;
+  const identityRef = useRef(identity);
   useEffect(() => {
-    let active = true;
-    void fetch("/api/across/chains", { cache: "no-store" })
+    identityRef.current = identity;
+  }, [identity]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/across/chains", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await json(response);
-        if (!response.ok || !Array.isArray(payload)) return;
-        const next = payload.flatMap((item): AcrossChain[] => {
-          if (!item || typeof item !== "object") return [];
-          const chain = item as Record<string, unknown>;
-          const chainId = Number(chain.chainId);
-          // Every Across chain is kept here. Origin is narrowed separately,
-          // because sending requires a wallet on that chain while receiving
-          // does not.
-          if (!Number.isSafeInteger(chainId) || typeof chain.name !== "string") {
-            return [];
-          }
-          return [
-            {
-              chainId,
-              name: chain.name,
-              ...(typeof chain.logoUrl === "string" ? { logoUrl: chain.logoUrl } : {}),
-              ...(typeof chain.explorerUrl === "string" ? { explorerUrl: chain.explorerUrl } : {}),
-            },
-          ];
-        });
-        for (const deployment of [getEveBridgeDeployment(8_453), getEveBridgeDeployment(4_663)]) {
-          if (!deployment || next.some((chain) => chain.chainId === deployment.chainId)) continue;
+        if (!response.ok || !Array.isArray(payload) || controller.signal.aborted) return;
+        const next = payload as AcrossChain[];
+        for (const chainId of [8_453, 4_663]) {
+          if (!getEveBridgeDeployment(chainId) || next.some((chain) => chain.chainId === chainId))
+            continue;
           next.push({
-            chainId: deployment.chainId,
-            name:
-              wallet.fundingNetworks.find((network) => network.chainId === deployment.chainId)
-                ?.label ?? `Chain ${deployment.chainId}`,
+            chainId,
+            name: getFundingNetwork(chainId)?.label ?? `Chain ${chainId}`,
+            canBeOrigin: false,
+            canBeDestination: false,
           });
         }
-        if (active && next.length) setChains(next);
+        if (next.length) setChains(next);
       })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [wallet.fundingNetworks]);
+    return () => controller.abort();
+  }, []);
 
-  // Sending needs a signable wallet on the chain, so origins stay limited to
-  // configured EVM networks plus Solana. Destinations do not.
-  const originChains = useMemo(
-    () =>
-      chains.filter(
-        (chain) => chain.chainId === ACROSS_SOLANA_CHAIN_ID || supportedEvmChains.has(chain.chainId)
-      ),
-    [chains, supportedEvmChains]
+  const originChains = chains.filter(
+    (chain) =>
+      (chain.canBeOrigin !== false || getEveBridgeDeployment(chain.chainId)) &&
+      (chain.chainId === ACROSS_SOLANA_CHAIN_ID || supportedEvmChains.has(chain.chainId))
   );
+  const destinationChains = chains.filter(
+    (chain) =>
+      chain.chainId !== originChainId &&
+      (selectedEve
+        ? Boolean(getEveBridgeDestination(originChainId, chain.chainId))
+        : chain.canBeDestination !== false)
+  );
+  const routeChainsAvailable =
+    originChains.some((chain) => chain.chainId === originChainId) &&
+    destinationChains.some((chain) => chain.chainId === destinationChainId);
 
   useEffect(() => {
-    let active = true;
-    void fetch(`/api/across/tokens?chainId=${destinationChainId}`, { cache: "no-store" })
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      side: "origin",
+      originChainId: String(originChainId),
+      destinationChainId: String(destinationChainId),
+    });
+    void fetch(`/api/across/tokens?${params}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await json(response);
-        const acrossTokens = response.ok ? tokenArray(payload) : [];
-        const next =
-          selectedEve && getEveBridgeDestination(originChainId, destinationChainId)
-            ? withEveToken(acrossTokens, destinationChainId)
-            : acrossTokens;
-        if (!active) return;
-        setQuote(null);
-        setEveQuote(null);
-        setReviewing(false);
-        setDestinationTokens(next);
-        // An explicit choice is never overridden. Everything below only picks
-        // the opening value.
-        if (destinationTokenTouched) {
-          setDestinationTokenAddress((current) =>
-            selectedByAddress(next, current) ? current : (next[0]?.address ?? "")
-          );
-          return;
-        }
-        setDestinationTokenAddress(defaultDestinationToken(next, selectedToken?.symbol));
+        if (controller.signal.aborted) return;
+        const acrossTokens =
+          response.ok && Array.isArray(payload) ? (payload as AcrossToken[]) : [];
+        const next = withEveToken(acrossTokens, originChainId);
+        setOriginCatalogError(!response.ok);
+        setLoadedOriginPair(chainPair);
+        setTokens(next);
+        setTokenAddress(
+          (current) =>
+            selectedByAddress(next, current)?.address ??
+            next.find((token) => token.symbol.toUpperCase() === "USDC")?.address ??
+            next[0]?.address ??
+            ""
+        );
       })
       .catch(() => {
-        if (active) {
-          setDestinationTokens([]);
-          setDestinationTokenAddress("");
-        }
+        if (controller.signal.aborted) return;
+        setOriginCatalogError(true);
+        setLoadedOriginPair(chainPair);
+        setTokens(withEveToken([], originChainId));
       });
-    return () => {
-      active = false;
+    return () => controller.abort();
+  }, [chainPair, originChainId, destinationChainId]);
+
+  const originTokenForDiscovery = selectedEve ? undefined : selectedToken?.address;
+  const originSymbolForDiscovery = selectedToken?.symbol;
+  const destinationPair = `${chainPair}:${originTokenForDiscovery ?? ""}`;
+  const discoveryCurrent =
+    loadedOriginPair === chainPair && loadedDestinationPair === destinationPair;
+  useEffect(() => {
+    const controller = new AbortController();
+    const save = (acrossTokens: AcrossToken[], failed: boolean) => {
+      if (controller.signal.aborted) return;
+      const next =
+        selectedEve && getEveBridgeDestination(originChainId, destinationChainId)
+          ? withEveToken(acrossTokens, destinationChainId)
+          : acrossTokens;
+      setDestinationCatalogError(failed);
+      setLoadedDestinationPair(destinationPair);
+      setDestinationTokens(next);
+      setDestinationTokenAddress((current) =>
+        selectedEve
+          ? (eveToken(destinationChainId)?.address ?? "")
+          : destinationTokenTouched && selectedByAddress(next, current)
+            ? current
+            : defaultDestinationToken(next, originSymbolForDiscovery)
+      );
     };
+    const params = new URLSearchParams({
+      side: "destination",
+      originChainId: String(originChainId),
+      destinationChainId: String(destinationChainId),
+    });
+    if (originTokenForDiscovery) params.set("originToken", originTokenForDiscovery);
+    if (selectedEve) {
+      const timer = window.setTimeout(() => save([], false), 0);
+      return () => {
+        window.clearTimeout(timer);
+        controller.abort();
+      };
+    }
+    void fetch(`/api/across/tokens?${params}`, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        const payload = await json(response);
+        save(response.ok && Array.isArray(payload) ? (payload as AcrossToken[]) : [], !response.ok);
+      })
+      .catch(() => save([], true));
+    return () => controller.abort();
   }, [
     destinationChainId,
+    destinationPair,
     originChainId,
+    originTokenForDiscovery,
+    originSymbolForDiscovery,
     selectedEve,
-    selectedToken?.address,
-    selectedToken?.symbol,
     destinationTokenTouched,
   ]);
 
   useEffect(() => {
-    let active = true;
-    void fetch(`/api/across/tokens?chainId=${originChainId}`, { cache: "no-store" })
-      .then(async (response) => {
-        const payload = await json(response);
-        const next = withEveToken(response.ok ? tokenArray(payload) : [], originChainId);
-        if (!active) return;
-        setQuote(null);
-        setEveQuote(null);
-        setReviewing(false);
-        setError(null);
-        if (next.length) {
-          setTokens(next);
-          setTokenAddress((current) =>
-            selectedByAddress(next, current)
-              ? current
-              : (next.find((token) => token.symbol.toUpperCase() === "USDC")?.address ??
-                next[0]!.address)
-          );
-          return;
-        }
-        const fallback = originIsSolana
-          ? solana.assets.map((token) => ({
-              chainId: ACROSS_SOLANA_CHAIN_ID,
-              address: token.mint,
-              name: token.name,
-              symbol: token.symbol,
-              decimals: token.decimals,
-              logoUrl: token.logoURI,
-            }))
-          : walletTokens.tokens.map((token) => ({
-              chainId: originChainId,
-              address: token.address,
-              name: token.name,
-              symbol: token.symbol,
-              decimals: token.decimals,
-              logoUrl: token.logoURI,
-            }));
-        const fallbackWithEve = originIsSolana ? fallback : withEveToken(fallback, originChainId);
-        setTokens(fallbackWithEve);
-        setTokenAddress(fallbackWithEve[0]?.address ?? "");
-      })
-      .catch(() => {
-        if (active) {
-          setQuote(null);
-          setEveQuote(null);
-          setTokens([]);
-          setTokenAddress("");
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [originChainId, originIsSolana, solana.assets, walletTokens.tokens]);
-
-  useEffect(() => {
-    if (!recentBridgeActivity) return;
-    void refreshBridgeActivity(recentBridgeActivity);
-    if (!["submitted", "pending", "received", "attention"].includes(recentBridgeActivity.status)) {
-      return;
-    }
+    if (!recentBridgeActivity || !bridgeActivityNeedsRefresh(recentBridgeActivity)) return;
     const interval = window.setInterval(
       () => void refreshBridgeActivity(recentBridgeActivity),
       10_000
@@ -423,35 +401,19 @@ export function AcrossBridgePanel() {
     return () => window.clearInterval(interval);
   }, [recentBridgeActivity]);
 
-  const requestQuote = async () => {
-    if (
-      !selectedToken ||
-      !selectedDestinationToken ||
-      rawAmount <= 0n ||
-      !depositor ||
-      !recipient
-    ) {
-      throw new Error("Bridge quote inputs are incomplete.");
-    }
+  const requestQuote = async (signal?: AbortSignal) => {
+    if (!terms) throw new Error("Bridge quote inputs are incomplete.");
     const response = await fetch("/api/across/quote", {
       method: "POST",
+      signal,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        originChainId,
-        destinationChainId,
-        inputToken: selectedToken.address,
-        outputToken: selectedDestinationToken.address,
-        amount: rawAmount.toString(),
-        depositor,
-        recipient,
-        slippage,
-      }),
+      body: JSON.stringify(terms),
     });
-    const payload = (await json(response)) as QuotePayload;
+    const payload = (await json(response)) as Omit<QuotePayload, "identity">;
     if (!response.ok || !payload.quote) {
       throw new Error(acrossError(payload, "No Across route is available."));
     }
-    return payload;
+    return { ...payload, identity };
   };
 
   const requestEveQuote = async (): Promise<EveQuote> => {
@@ -509,11 +471,8 @@ export function AcrossBridgePanel() {
 
   useEffect(() => {
     if (
-      !selectedToken ||
-      !selectedDestinationToken ||
-      rawAmount <= 0n ||
-      !depositor ||
-      !recipient ||
+      !terms ||
+      (!eveRoute && (!routeChainsAvailable || !discoveryCurrent || selectedEve)) ||
       (!originIsSolana && !wallet.fundingWalletOnSelectedChain)
     ) {
       const timeout = window.setTimeout(() => {
@@ -523,10 +482,11 @@ export function AcrossBridgePanel() {
       return () => window.clearTimeout(timeout);
     }
     let active = true;
+    const controller = new AbortController();
     const timeout = window.setTimeout(() => {
       setLoadingQuote(true);
       setError(null);
-      void (eveRoute ? requestEveQuote() : requestQuote())
+      void (eveRoute ? requestEveQuote() : requestQuote(controller.signal))
         .then((result) => {
           if (!active) return;
           if (eveRoute) {
@@ -547,53 +507,45 @@ export function AcrossBridgePanel() {
     }, 400);
     return () => {
       active = false;
+      controller.abort();
       window.clearTimeout(timeout);
     };
     // Quote dependencies are represented by the primitive route inputs below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    originChainId,
+    identity,
     originIsSolana,
-    destinationChainId,
-    selectedToken?.address,
-    selectedDestinationToken?.address,
-    rawAmount,
-    depositor,
-    recipient,
     eveRoute,
-    slippage,
+    discoveryCurrent,
+    selectedEve,
+    routeChainsAvailable,
     wallet.fundingWalletOnSelectedChain,
   ]);
 
-  const outputRaw =
-    quote?.quote?.steps?.bridge?.outputAmount ?? quote?.quote?.outputAmount ?? undefined;
-  const outputAmount = parseAcrossAmount(outputRaw);
+  const acrossQuote = quote?.quote;
   const output = eveQuote
     ? `${formatUnits(eveQuote.sendParam.minAmountLD, EVE_LOCAL_DECIMALS)} ${EVE_SYMBOL}`
-    : outputAmount !== null && quote?.destination
-      ? `${formatUnits(outputAmount, quote.destination.decimals)} ${quote.destination.symbol}`
+    : acrossQuote
+      ? `${formatUnits(BigInt(acrossQuote.outputAmount), acrossQuote.destinationToken.decimals)} ${acrossQuote.destinationToken.symbol}`
       : "--";
-  const feeAmount = parseAcrossAmount(quote?.quote?.fees?.total ?? quote?.quote?.fees?.totalMax);
   const fee = eveQuote
     ? `${formatEther(eveQuote.nativeFee)} ETH`
-    : feeAmount !== null && selectedToken
-      ? `${formatUnits(feeAmount, selectedToken.decimals)} ${selectedToken.symbol}`
+    : acrossQuote && acrossQuote.feeAmount !== null
+      ? `${formatUnits(BigInt(acrossQuote.feeAmount), acrossQuote.destinationToken.decimals)} ${acrossQuote.destinationToken.symbol}`
       : "--";
 
   const sendEvmTransaction = async (
-    raw: unknown,
+    transaction: AcrossTransaction,
     kind: "approve-bridge" | "bridge",
-    label: string
+    label: string,
+    onSigning: () => void,
+    onSubmitted?: (hash: Hex) => void
   ) => {
     if (!wallet.address || !selectedToken) throw new Error("Connect an EVM wallet first.");
     const network = getFundingNetwork(originChainId);
     const provider = await wallet.getEthereumProvider();
     if (!network || !provider) throw new Error("The selected origin wallet is unavailable.");
     const account = getAddress(wallet.address);
-    const transaction = normalizeAcrossTransaction(raw, {
-      chainId: originChainId,
-      wallet: account,
-    });
     const publicClient = createPublicClient({
       chain: network.chain,
       transport: custom(provider),
@@ -609,6 +561,8 @@ export function AcrossBridgePanel() {
       data: transaction.data,
       value: transaction.value,
       sendTransaction: wallet.sendEvmTransaction,
+      onSigning,
+      onSubmitted,
       describeError: (cause) =>
         cause instanceof Error ? cause.message : "The bridge transaction failed.",
     });
@@ -755,69 +709,190 @@ export function AcrossBridgePanel() {
 
   const execute = async () => {
     if (eveRoute) return executeEve();
-    if (!quote?.quote || !selectedToken || !depositor || submitting) return;
+    if (!quote || !terms || submitting || executing.current) return;
+    executing.current = true;
     setSubmitting(true);
     setError(null);
-    try {
-      const fresh = await requestQuote();
-      let depositTxnRef: string;
-      if (originIsSolana) {
-        const rawSwap = fresh.quote?.swapTx as Record<string, unknown> | undefined;
-        const serialized =
-          typeof rawSwap?.data === "string"
-            ? rawSwap.data
-            : typeof rawSwap?.transaction === "string"
-              ? rawSwap.transaction
-              : null;
-        if (!serialized || !solana.wallet) {
-          throw new Error("Across did not return a signable Solana transaction.");
+
+    let activity: BridgeActivity | undefined;
+    const assertCurrent = () => {
+      if (identityRef.current !== identity) throw new Error(t("bridgeInputsChanged"));
+    };
+    const assertNoPendingTransfer = () => {
+      const pending = readBridgeActivity(terms.depositor).find(
+        (item) =>
+          item.orderId &&
+          !item.isTerminal &&
+          item.originChainId === terms.originChainId &&
+          item.destinationChainId === terms.destinationChainId &&
+          item.amountRaw === terms.amount &&
+          item.inputToken &&
+          item.outputToken &&
+          sameAcrossAddress(item.inputToken, terms.inputToken, terms.originChainId) &&
+          sameAcrossAddress(item.outputToken, terms.outputToken, terms.destinationChainId)
+      );
+      if (pending) {
+        void refreshBridgeActivity(pending);
+        throw new Error(t("bridgeAlreadySubmitted"));
+      }
+    };
+    const send = async () => {
+      assertNoPendingTransfer();
+      const fresh = quote.quote.expiresAt - Date.now() > 15_000 ? quote : await requestQuote();
+      assertCurrent();
+      if (fresh !== quote && isWorseAcrossQuote(quote.quote, fresh.quote)) {
+        setQuote(fresh);
+        setError(t("bridgeQuoteChanged"));
+        return;
+      }
+      const { quote: priced, executionToken } = fresh;
+      const plan = readAcrossActions(priced.nextActions, terms);
+      const assertSignable = () => {
+        assertCurrent();
+        if (
+          Date.now() >= priced.expiresAt ||
+          (plan.kind === "solana" && Date.now() >= plan.expiresAt)
+        ) {
+          throw new Error(t("bridgeQuoteExpired"));
         }
+      };
+      const recordOrder = (depositTxnRef = "") => {
+        assertSignable();
+        assertNoPendingTransfer();
+        activity = {
+          id: priced.orderId,
+          orderId: priced.orderId,
+          provider: "across",
+          wallet: terms.depositor,
+          recipient: terms.recipient,
+          originChainId: terms.originChainId,
+          destinationChainId: terms.destinationChainId,
+          inputToken: terms.inputToken,
+          outputToken: terms.outputToken,
+          inputSymbol: priced.originToken.symbol,
+          outputSymbol: priced.destinationToken.symbol,
+          amount,
+          amountRaw: terms.amount,
+          depositTxnRef,
+          status: "submitted",
+          createdAt: Date.now(),
+          lookupUntil: priced.originValidUntil + ACROSS_TRACKING_GRACE_MS,
+          ...(executionToken ? { solanaExecutionToken: executionToken } : {}),
+        };
+        writeBridgeActivity(activity);
+      };
+      const recordReference = (hash: string) => {
+        if (activity) {
+          activity = { ...activity, depositTxnRef: hash };
+          updateBridgeActivity(activity.id, { depositTxnRef: hash });
+        }
+      };
+
+      if (plan.kind === "solana") {
+        if (!solana.wallet || !executionToken) throw new Error(t("bridgeSolanaUnavailable"));
+        const blockhash = await solana.connection.getLatestBlockhash("confirmed");
+        const transaction = buildAcrossSolanaTransaction(plan, blockhash.blockhash);
+        const simulation = await solana.connection.simulateTransaction(transaction, {
+          sigVerify: false,
+          commitment: "confirmed",
+        });
+        if (simulation.value.err) throw new Error(t("bridgeSolanaSimulationFailed"));
+        assertSignable();
         const { signedTransaction } = await solana.runtime.signTransaction({
           wallet: solana.wallet,
           chain: SOLANA_MAINNET_CHAIN,
-          transaction: decodeJupiterTransaction(serialized),
+          transaction: transaction.serialize(),
         });
-        depositTxnRef = await solana.connection.sendRawTransaction(signedTransaction, {
+        const signature = readAcrossSolanaSignature(transaction, signedTransaction);
+        recordOrder(signature);
+        const sent = await solana.connection.sendRawTransaction(signedTransaction, {
           skipPreflight: false,
         });
-        const confirmation = await solana.connection.confirmTransaction(depositTxnRef, "confirmed");
-        if (confirmation.value.err) throw new Error("The Across deposit reverted on Solana.");
-        await solana.refresh();
+        if (sent !== signature) throw new Error(t("bridgeUnexpectedSignature"));
+        const confirmation = await solana.connection.confirmTransaction(
+          { ...blockhash, signature },
+          "confirmed"
+        );
+        if (confirmation.value.err) {
+          updateBridgeActivity(priced.orderId, {
+            status: "failed",
+            isTerminal: true,
+            solanaExecutionToken: undefined,
+          });
+          throw new Error(t("bridgeOriginReverted"));
+        }
+        void solana.refresh();
       } else {
-        for (const approval of fresh.quote?.approvalTxns ?? []) {
+        for (const approval of plan.approvals) {
+          assertSignable();
           await sendEvmTransaction(
             approval,
             "approve-bridge",
-            `Approve ${selectedToken.symbol} bridge`
+            `Approve ${priced.originToken.symbol} bridge`,
+            assertSignable
           );
         }
-        if (!fresh.quote?.swapTx) throw new Error("Across did not return a bridge transaction.");
-        depositTxnRef = await sendEvmTransaction(
-          fresh.quote.swapTx,
+        assertSignable();
+        const hash = await sendEvmTransaction(
+          plan.deposit,
           "bridge",
-          `Bridge ${selectedToken.symbol} to ${destinationChainName}`
+          `Bridge ${priced.originToken.symbol} to ${destinationChainName}`,
+          () => recordOrder(),
+          recordReference
         );
+        recordReference(hash);
       }
-      const activity = {
-        id: crypto.randomUUID(),
-        wallet: depositor,
-        originChainId,
-        destinationChainId: fresh.destination!.chainId,
-        inputSymbol: selectedToken.symbol,
-        outputSymbol: fresh.destination!.symbol,
-        amount,
-        depositTxnRef,
-        status: "submitted" as const,
-        createdAt: Date.now(),
-      };
-      writeBridgeActivity(activity);
-      void refreshBridgeActivity(activity);
+      if (activity) void refreshBridgeActivity(activity);
       setAmount("");
       setQuote(null);
       setReviewing(false);
+    };
+    try {
+      if (navigator.locks) {
+        const lock = `statics:across:${terms.originChainId}:${originIsSolana ? terms.depositor : terms.depositor.toLowerCase()}`;
+        await navigator.locks.request(lock, { ifAvailable: true }, async (held) => {
+          if (!held) throw new Error(t("bridgeAlreadySubmitted"));
+          await send();
+        });
+      } else {
+        await send();
+      }
     } catch (cause) {
+      if (activity) {
+        const current = readBridgeActivity(terms.depositor).find(
+          (item) => item.id === activity?.id
+        );
+        if (current && !current.isTerminal) {
+          const rejected = !current.depositTxnRef && isWalletRejection(cause);
+          const reverted =
+            current.depositTxnRef &&
+            cause instanceof Error &&
+            cause.message === "The transaction reverted onchain.";
+          const replaced =
+            current.depositTxnRef &&
+            cause instanceof Error &&
+            (cause.message === "The submitted transaction was cancelled in the wallet." ||
+              cause.message ===
+                "The submitted transaction was replaced by a different wallet transaction.");
+          if (rejected || reverted || replaced) {
+            updateBridgeActivity(current.id, {
+              status: "failed",
+              isTerminal: true,
+              error: reverted ? t("bridgeOriginReverted") : replaced ? cause.message : undefined,
+            });
+          } else {
+            updateBridgeActivity(current.id, {
+              status: "attention",
+              error: t("bridgeSubmissionUncertain"),
+            });
+            void refreshBridgeActivity(current);
+          }
+        }
+        setReviewing(false);
+      }
       setError(cause instanceof Error ? cause.message : "Bridge failed.");
     } finally {
+      executing.current = false;
       setSubmitting(false);
     }
   };
@@ -827,7 +902,7 @@ export function AcrossBridgePanel() {
     if (walletRecovery === "login") return wallet.login();
     if (walletRecovery === "create-wallet") return void wallet.createWallet();
     if (wallet.status !== "ready") return;
-    if (originIsSolana && !solana.wallet) return void solana.runtime.createWallet();
+    if (needsSolanaWallet) return void solana.runtime.createWallet();
     if (!originIsSolana && wallet.fundingChainId !== originChainId) {
       return void wallet.selectFundingNetwork(originChainId);
     }
@@ -841,7 +916,7 @@ export function AcrossBridgePanel() {
       ? t("connectWallet")
       : walletRecovery === "create-wallet"
         ? t("createEmbeddedWallet")
-        : originIsSolana && !solana.wallet
+        : needsSolanaWallet
           ? t("createSolanaWallet")
           : !originIsSolana &&
               (wallet.fundingChainId !== originChainId || !wallet.fundingWalletOnSelectedChain)
@@ -856,7 +931,7 @@ export function AcrossBridgePanel() {
     selectedToken &&
     selectedDestinationToken &&
     rawAmount > 0n &&
-    (eveRoute ? eveQuote : quote?.quote) &&
+    (eveRoute ? eveQuote : discoveryCurrent && routeChainsAvailable && quote?.quote) &&
     depositor &&
     recipient
   );
@@ -868,9 +943,11 @@ export function AcrossBridgePanel() {
           <span>{t("from")}</span>
           <select
             value={originChainId}
+            disabled={submitting}
             onChange={(event) => {
               const next = Number(event.target.value);
               setOriginChainId(next);
+              setDestinationTokenTouched(false);
               setQuote(null);
               setEveQuote(null);
               setReviewing(false);
@@ -880,6 +957,11 @@ export function AcrossBridgePanel() {
               }
             }}
           >
+            {!originChains.some((chain) => chain.chainId === originChainId) && (
+              <option value={originChainId} disabled>
+                {getFundingNetwork(originChainId)?.label ?? t("origin")}
+              </option>
+            )}
             {originChains
               .filter((chain) => chain.chainId !== destinationChainId)
               .map((chain) => (
@@ -893,45 +975,40 @@ export function AcrossBridgePanel() {
           <span>{t("to")}</span>
           <select
             value={destinationChainId}
-            disabled={selectedEve}
+            disabled={Boolean(eveDestination) || submitting}
             onChange={(event) => {
               setDestinationChainId(Number(event.target.value));
+              setDestinationTokenTouched(false);
               setQuote(null);
               setEveQuote(null);
               setReviewing(false);
               setError(null);
             }}
           >
-            {chains
-              .filter(
-                (chain) =>
-                  chain.chainId !== originChainId &&
-                  (!selectedEve || chain.chainId === eveDestination?.chainId)
-              )
-              .map((chain) => (
-                <option key={chain.chainId} value={chain.chainId}>
-                  {chain.name}
-                </option>
-              ))}
+            {!destinationChains.some((chain) => chain.chainId === destinationChainId) && (
+              <option value={destinationChainId} disabled>
+                {destinationChainName}
+              </option>
+            )}
+            {destinationChains.map((chain) => (
+              <option key={chain.chainId} value={chain.chainId}>
+                {chain.name}
+              </option>
+            ))}
           </select>
         </label>
       </div>
 
-      {/* A div rather than a label, because the slippage control lives in this
-          card and a button inside a label would also activate the amount input. */}
       <div className="portal-field portal-asset-field">
         <div className="portal-asset-field-head">
           <span>{t("youSend")}</span>
-          {selectedEve ? (
-            <span>{t("layerZeroOft")}</span>
-          ) : (
-            <SlippageInlineControl value={slippage} onEdit={() => setSettingsOpen(true)} />
-          )}
+          {selectedEve && <span>{t("layerZeroOft")}</span>}
         </div>
         <div>
           <input
             inputMode="decimal"
             value={amount}
+            disabled={submitting}
             aria-label={t("youSendAmount")}
             placeholder="0.00"
             onChange={(event) => {
@@ -945,6 +1022,7 @@ export function AcrossBridgePanel() {
           <select
             aria-label={t("bridgeAsset")}
             value={selectedToken?.address ?? ""}
+            disabled={submitting}
             onChange={(event) => {
               const nextAddress = event.target.value;
               setTokenAddress(nextAddress);
@@ -962,7 +1040,12 @@ export function AcrossBridgePanel() {
               }
             }}
           >
-            {tokens.map((token) => (
+            {!selectedToken && (
+              <option value="" disabled>
+                {t("selectAsset")}
+              </option>
+            )}
+            {originOptions.map((token) => (
               <option key={token.address} value={token.address}>
                 {token.symbol}
               </option>
@@ -985,7 +1068,7 @@ export function AcrossBridgePanel() {
         <select
           aria-label={t("destinationAsset")}
           value={selectedDestinationToken?.address ?? ""}
-          disabled={selectedEve}
+          disabled={selectedEve || submitting}
           onChange={(event) => {
             setDestinationTokenAddress(event.target.value);
             setDestinationTokenTouched(true);
@@ -995,7 +1078,7 @@ export function AcrossBridgePanel() {
             setError(null);
           }}
         >
-          {destinationTokens.map((token) => (
+          {currentDestinationTokens.map((token) => (
             <option key={token.address} value={token.address}>
               {token.symbol}
             </option>
@@ -1017,19 +1100,17 @@ export function AcrossBridgePanel() {
           <dd>
             {selectedEve
               ? t("layerZeroOft")
-              : quote?.quote?.expectedFillTime
-                ? `${quote.quote.expectedFillTime}s`
+              : acrossQuote?.expectedFillTimeMs != null
+                ? `${Math.ceil(acrossQuote.expectedFillTimeMs / 1000)}s`
                 : "--"}
           </dd>
         </div>
       </dl>
 
-      {settingsOpen && (
-        <SlippageSettingsDialog
-          value={slippage}
-          onApply={writePortalSlippage}
-          onClose={() => setSettingsOpen(false)}
-        />
+      {!eveRoute && (!routeChainsAvailable || originCatalogError || destinationCatalogError) && (
+        <p className="portal-error" role="alert">
+          {t(routeChainsAvailable ? "bridgeCatalogUnavailable" : "bridgeRouteUnavailable")}
+        </p>
       )}
       {reviewing && (quote?.quote || eveQuote) && (
         <div className="portal-review">
@@ -1040,6 +1121,29 @@ export function AcrossBridgePanel() {
             <strong>→</strong>
             <span>{output}</span>
           </div>
+          {acrossQuote && (
+            <section className="portal-review-route">
+              <span>
+                {t("minimumReceived")}:{" "}
+                {formatUnits(
+                  BigInt(acrossQuote.minimumAmount),
+                  acrossQuote.destinationToken.decimals
+                )}{" "}
+                {acrossQuote.destinationToken.symbol}
+              </span>
+              <small>{t("bridgeFeeCap", { percent: ACROSS_MAX_FEE_BPS / 100 })}</small>
+              {acrossQuote.refunds.map(({ token, chainName, address }) => (
+                <small key={`${token.chainId}:${token.address}:${address}`} title={address}>
+                  {t("bridgeRefundOption", {
+                    token: token.symbol,
+                    chain: chainName,
+                    address: `${address.slice(0, 6)}…${address.slice(-4)}`,
+                  })}
+                </small>
+              ))}
+              {!acrossQuote.refunds.length && <small>{t("bridgeNoRefund")}</small>}
+            </section>
+          )}
           {eveQuote && (
             <small>
               {t("maximumLayerZeroFee", {
@@ -1051,7 +1155,18 @@ export function AcrossBridgePanel() {
       )}
       {recentBridgeActivity && (
         <div className="portal-bridge-status">
-          <span>{t("latestBridge")}</span>
+          <span>
+            {t("latestBridge")}
+            {recentBridgeActivity.orderId && (
+              <>
+                <br />
+                <small title={recentBridgeActivity.orderId}>
+                  {t("bridgeOrderId")}: {recentBridgeActivity.orderId.slice(0, 10)}…
+                  {recentBridgeActivity.orderId.slice(-8)}
+                </small>
+              </>
+            )}
+          </span>
           <strong>{recentBridgeActivity.status}</strong>
           <button type="button" onClick={() => void refreshBridgeActivity(recentBridgeActivity)}>
             {t("refresh")}
@@ -1094,7 +1209,7 @@ export function AcrossBridgePanel() {
             loadingQuote ||
             (wallet.status === "ready" &&
               !(
-                (originIsSolana && !solana.wallet) ||
+                needsSolanaWallet ||
                 (!originIsSolana &&
                   (wallet.fundingChainId !== originChainId ||
                     !wallet.fundingWalletOnSelectedChain)) ||

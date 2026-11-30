@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Connection } from "@solana/web3.js";
 
-import { GET as status } from "@/app/api/across/status/route";
-import { normalizeAcrossTransaction } from "@/lib/portal/across";
-import { callAcross, resolveAcrossConfig } from "@/lib/server/across";
+import { ACROSS_SOLANA_CHAIN_ID, normalizeAcrossTransaction } from "@/lib/portal/across";
 import {
+  bridgeActivityNeedsRefresh,
   readBridgeActivity,
   refreshBridgeActivity,
   writeBridgeActivity,
 } from "@/lib/portal/bridge-activity";
+import { orderId, solanaTxnRef, solanaWallet } from "@/test/portal/across-fixtures";
 
 const wallet = "0x0000000000000000000000000000000000000001";
 const target = "0x0000000000000000000000000000000000000002";
@@ -22,37 +23,6 @@ describe("Across bridge behavior", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
-  });
-
-  it("accepts credentials only from the server environment", () => {
-    expect(
-      resolveAcrossConfig({ ACROSS_API_KEY: "server-key", ACROSS_INTEGRATOR_ID: "0x1234" })
-    ).toEqual({ apiKey: "server-key", integratorId: "0x1234" });
-    expect(() => resolveAcrossConfig({})).toThrow("server environment");
-  });
-
-  it("authenticates status lookups without adding the quote integrator ID", async () => {
-    vi.stubEnv("ACROSS_API_KEY", "server-key");
-    vi.stubEnv("ACROSS_INTEGRATOR_ID", "0x1234");
-    const fetchApi = vi
-      .fn<(url: URL, options: RequestInit) => Promise<Response>>()
-      .mockImplementation(async () => Response.json({ status: "filled" }));
-    vi.stubGlobal("fetch", fetchApi);
-
-    const response = await status(
-      new Request(`http://localhost/api/across/status?depositTxnRef=${hash}`)
-    );
-    const [statusUrl, statusOptions] = fetchApi.mock.calls[0]!;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "filled" });
-    expect(statusUrl.pathname).toBe("/api/deposit/status");
-    expect(statusUrl.searchParams.get("depositTxnRef")).toBe(hash);
-    expect(statusUrl.searchParams.has("integratorId")).toBe(false);
-    expect(new Headers(statusOptions.headers).get("authorization")).toBe("Bearer server-key");
-
-    await callAcross("/swap/approval", {});
-    const [quoteUrl] = fetchApi.mock.calls[1]!;
-    expect(quoteUrl.searchParams.get("integratorId")).toBe("0x1234");
   });
 
   it("rejects transactions outside the reviewed wallet and origin chain", () => {
@@ -96,6 +66,104 @@ describe("Across bridge behavior", () => {
     expect(readBridgeActivity(wallet)[0]).toMatchObject({
       status: "filled",
       fillTxnRef: "0xdestination",
+    });
+  });
+
+  const v1Activity = {
+    id: orderId,
+    orderId,
+    wallet,
+    originChainId: 8_453,
+    destinationChainId: 4_663,
+    inputSymbol: "USDC",
+    outputSymbol: "USDG",
+    amount: "1",
+    depositTxnRef: "",
+    status: "submitted" as const,
+    createdAt: 1,
+  };
+
+  it("recovers a v1 order by id after reload and tracks the actual refund chain", async () => {
+    writeBridgeActivity(v1Activity);
+    const restored = readBridgeActivity(wallet)[0]!;
+    const network = vi.fn().mockImplementation(async () =>
+      Response.json({
+        status: { state: "refunded", reason: "refund_confirmed", isTerminal: true },
+        transactions: [
+          { type: "deposit", txnRef: hash, chainId: 8_453 },
+          { type: "refund", txnRef: "0xrefund", chainId: 4_663 },
+        ],
+      })
+    );
+    vi.stubGlobal("fetch", network);
+
+    const completed = await refreshBridgeActivity(restored);
+    expect(network.mock.calls[0]?.[0]).toBe(`/api/across/status?orderId=${orderId}`);
+    expect(completed).toMatchObject({
+      status: "refunded",
+      depositTxnRef: hash,
+      refundChainId: 4_663,
+    });
+    expect(bridgeActivityNeedsRefresh(completed)).toBe(false);
+    await refreshBridgeActivity(completed);
+    expect(network).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses a missing order after the lookup window without declaring it failed", async () => {
+    const activity = { ...v1Activity, lookupUntil: Date.now() - 1 };
+    writeBridgeActivity(activity);
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ error: { code: "not_found.transfer" } }, { status: 404 })
+        )
+    );
+    const result = await refreshBridgeActivity(activity);
+    expect(result).toMatchObject({ status: "attention", trackingPaused: true });
+    expect(bridgeActivityNeedsRefresh(result)).toBe(false);
+    expect(result.isTerminal).toBeUndefined();
+  });
+
+  it("reports the same confirmed Solana signature after an ambiguous execution response", async () => {
+    const activity = {
+      ...v1Activity,
+      wallet: solanaWallet,
+      originChainId: ACROSS_SOLANA_CHAIN_ID,
+      depositTxnRef: solanaTxnRef,
+      solanaExecutionToken: "fixture-token",
+    };
+    writeBridgeActivity(activity);
+    const statuses = vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+      context: { slot: 1 },
+      value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+    });
+    const network = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "not_found.transfer" } }, { status: 404 })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "conflict.submission_state_unknown" } }, { status: 409 })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "not_found.transfer" } }, { status: 404 })
+      )
+      .mockResolvedValueOnce(Response.json({ orderId }));
+    vi.stubGlobal("fetch", network);
+
+    const uncertain = await refreshBridgeActivity(activity);
+    expect(uncertain).toMatchObject({ status: "attention", solanaExecutionToken: "fixture-token" });
+    const reported = await refreshBridgeActivity(readBridgeActivity(solanaWallet)[0]!);
+    expect(reported).toMatchObject({ status: "pending", depositTxnRef: solanaTxnRef });
+    expect(reported.solanaExecutionToken).toBeUndefined();
+    expect(statuses).toHaveBeenCalledWith([solanaTxnRef], { searchTransactionHistory: true });
+    expect(network.mock.calls[1]).toEqual(network.mock.calls[3]);
+    expect(JSON.parse(String(network.mock.calls[1]?.[1]?.body))).toEqual({
+      orderId,
+      txnRef: solanaTxnRef,
+      executionToken: "fixture-token",
     });
   });
 
