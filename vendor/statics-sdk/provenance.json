@@ -58,8 +58,8 @@
     "dist/phase-one/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/phase-one/position-market.d.ts": "ab065ee9363338f6c41a6bb13b703dc963e216e63d899e42f93bc5addecb1008",
     "dist/phase-one/position-market.js": "617404121aeb2abd7ebda24436dc033788dc9643819376d5060fd3ed5d40f706",
-    "dist/basket-conversion.js": "78ea0fd628ccc040f2e6f1e27368bb8c3f867c0e331761b610bcd523abc88b44",
-    "dist/basket-conversion.d.ts": "433a3b0680266f4554787cb49b2d986fb556aa95aeda77d410ca02e3c054f114"
+    "dist/basket-conversion.js": "9f505ec9848dea18efde87a54ca9665fe1ac5c5095f70d752666bff3d5934089",
+    "dist/basket-conversion.d.ts": "e221c5574f529a021a42644ba3eec7d9210e4983825407650b88dcde917bad79"
   },
   "batchRewardsSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
@@ -95,9 +95,9 @@
   "basketConversionSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
     "path": ".",
-    "commit": "e06e0e9f75d6f71c4911b252cc92a37639473be1"
+    "commit": "cbc5e42a137b985c26f7fe1c45ee2bd708847f9c"
   },
   "basketConversionSourceChecksums": {
-    "src/basket-conversion.ts": "9ff5690fa75f3da3f6e949c6baebed5200f5c357f7d27586b16a0e5f20e157ce"
+    "src/basket-conversion.ts": "1b1835503df3f4d9349f144513c66b4805d65a9ea2bb79fcc4d95ad1cb552087"
   }
 }

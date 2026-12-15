@@ -271,12 +271,34 @@ export declare const staticsBasketConversionHookAbi: readonly [{
         readonly type: "bool";
         readonly name: "buying";
     }, {
-        readonly components: readonly [{
-            readonly type: "Error:";
-            readonly name: ["Error: Identifier \"Unbalanced parentheses. \"(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks\" has too many opening parentheses.\" cannot contain whitespace."];
-        }];
         readonly type: "tuple[]";
-        readonly name: ["Error: Identifier \"pools,bytes[] hookData)[] paths\" cannot contain whitespace."];
+        readonly components: readonly [{
+            readonly type: "address[]";
+            readonly name: "currencies";
+        }, {
+            readonly name: "pools";
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "address";
+                readonly name: "currency0";
+            }, {
+                readonly type: "address";
+                readonly name: "currency1";
+            }, {
+                readonly type: "uint24";
+                readonly name: "fee";
+            }, {
+                readonly type: "int24";
+                readonly name: "tickSpacing";
+            }, {
+                readonly type: "address";
+                readonly name: "hooks";
+            }];
+        }, {
+            readonly type: "bytes[]";
+            readonly name: "hookData";
+        }];
+        readonly name: "paths";
     }];
     readonly outputs: readonly [];
 }, {
@@ -296,6 +318,7 @@ export declare const staticsBasketConversionHookAbi: readonly [{
             readonly type: "address[]";
             readonly name: "currencies";
         }, {
+            readonly name: "pools";
             readonly type: "tuple[]";
             readonly components: readonly [{
                 readonly type: "address";
@@ -313,11 +336,11 @@ export declare const staticsBasketConversionHookAbi: readonly [{
                 readonly type: "address";
                 readonly name: "hooks";
             }];
-            readonly name: "pools";
         }, {
             readonly type: "bytes[]";
             readonly name: "hookData";
         }];
+        readonly name: "paths";
     }];
 }, {
     readonly name: "BasketConversionPresetSet";
@@ -668,8 +691,16 @@ export type ReviewedBasketConversionMarket = Readonly<{
     /** A direct quote/constituent pool at each index, or null for the quote asset itself. */
     pools: readonly (V4PoolKey | null)[];
 }>;
-export declare function quoteReviewedBasketConversion(client: PublicClient, diamond: Address, quoter: Address, reviewed: ReviewedBasketConversionMarket, mode: "buy" | "sell", shares: bigint, slippageBps: bigint): Promise<{
-    blockNumber: bigint;
+type ConversionMarketIdentity = {
+    chainId: number;
+    poolId: Hex;
+    quote: Address;
+    basketId?: bigint;
+};
+type ConversionMode = "buy" | "sell";
+export declare function quoteReviewedBasketConversion(client: PublicClient, diamond: Address, quoter: Address, reviewed: ReviewedBasketConversionMarket, mode: ConversionMode, shares: bigint, slippageBps: bigint): Promise<{
+    zap: `0x${string}`;
+    basketToken: `0x${string}`;
     total: bigint;
     request: Readonly<{
         deadline: bigint;
@@ -678,6 +709,105 @@ export declare function quoteReviewedBasketConversion(client: PublicClient, diam
         preset: boolean;
         routes: readonly BasketConversionRoute[];
     }>;
-    zap: `0x${string}`;
-    basketToken: `0x${string}`;
+    blockNumber: bigint;
 }>;
+export declare const staticsBasketWalletBalanceAbi: readonly [{
+    readonly name: "lockedBalanceOf";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "wallet";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}, {
+    readonly name: "spendableBalanceOf";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "wallet";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}];
+export type BasketConversionQuoteOptions = Readonly<ConversionMarketIdentity & {
+    diamond: Address;
+    quoter: Address;
+    payer: Address;
+    mode: ConversionMode;
+    shares: bigint;
+    slippageBps: bigint;
+    execution: {
+        kind: "zap";
+        receiver?: Address;
+    } | {
+        kind: "router";
+    };
+    /** Supply ordered quote-to-constituent routes, or omit to read the onchain preset. */
+    routes?: readonly BasketConversionRoute[];
+}>;
+export declare class InsufficientBasketConversionSharesError extends Error {
+    readonly requested: bigint;
+    readonly spendable: bigint;
+    readonly locked: bigint;
+    constructor(requested: bigint, spendable: bigint, locked: bigint);
+}
+/** Quote against a trusted deployment. Re-simulate the prepared call from the payer after any approval. */
+export declare function quoteBasketConversion(client: PublicClient, options: BasketConversionQuoteOptions): Promise<{
+    chainId: number;
+    blockNumber: bigint;
+    poolId: `0x${string}`;
+    basketId: bigint;
+    basketToken: `0x${string}`;
+    quoteToken: `0x${string}`;
+    payer: `0x${string}`;
+    receiver: `0x${string}`;
+    mode: ConversionMode;
+    shares: bigint;
+    quoteAmount: bigint;
+    request: Readonly<{
+        deadline: bigint;
+        limit: bigint;
+        routeLimits: readonly bigint[];
+        preset: boolean;
+        routes: readonly BasketConversionRoute[];
+    }>;
+    walletShares: {
+        locked: bigint;
+        spendable: bigint;
+    } | undefined;
+    transaction: {
+        to: `0x${string}`;
+        data: `0x${string}`;
+    };
+    approval: {
+        token: `0x${string}`;
+        spender: `0x${string}`;
+        allowance: bigint;
+        requiredAllowance: bigint;
+        transaction: {
+            to: `0x${string}`;
+            data: `0x${string}`;
+        } | undefined;
+    };
+    constituents: {
+        asset: `0x${string}`;
+        baseAmount: bigint;
+        amount: bigint;
+        feeAmount: bigint;
+        quoteAmount: bigint;
+        quoteLimit: bigint;
+        route: Readonly<{
+            currencies: readonly Address[];
+            pools: readonly V4PoolKey[];
+            hookData: readonly Hex[];
+        }>;
+    }[];
+}>;
+export type BasketConversionQuote = Awaited<ReturnType<typeof quoteBasketConversion>>;
+/** Check the exact calldata with current balances, fees, restrictions and route liquidity. */
+export declare function simulateBasketConversionQuote(client: PublicClient, quote: BasketConversionQuote): Promise<import("viem").CallReturnType>;
