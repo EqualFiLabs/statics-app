@@ -12,26 +12,21 @@ describe("position portfolio reads", () => {
       expect(blockNumber).toBe(50n);
       if (functionName === "positionPortfolioCounts") {
         return {
-          basketCount: 1n,
-          loanCount: 1n,
-          liquidityPositionCount: 1n,
+          morphoMarketCount: 0n,
           globalRewardAssetCount: 1n,
           riskSeriesCount: 1n,
         };
       }
-      if (functionName === "basketIdsOfPosition") return [[2n], 1n];
-      if (functionName === "loanIdsOfPosition") return [[3n], 1n];
-      if (functionName === "liquidityPositionIdsOfPosition") return [[4n], 1n];
+      if (functionName === "positionGaugePools") return [[`0x${"aa".repeat(32)}`], 1n];
+      if (functionName === "lpLeg") return { posmTokenId: 4n };
       if (functionName === "globalRewardAssetsOfPosition") return [[reward], 1n];
       if (functionName === "riskSeriesIdsOfPosition") return [[5n], 1n];
       throw new Error(`Unexpected read ${functionName}`);
     });
 
     await expect(
-      loadPositionPortfolio({ readContract } as unknown as PublicClient, diamond, 1n, 50n)
+      loadPositionPortfolio({ readContract } as unknown as PublicClient, diamond, 1n, 50n, true)
     ).resolves.toEqual({
-      basketIds: [2n],
-      loanIds: [3n],
       liquidityPositionIds: [4n],
       globalRewardAssets: [reward],
       riskSeriesIds: [5n],
@@ -42,10 +37,8 @@ describe("position portfolio reads", () => {
     const readContract = vi.fn(async ({ functionName }) => {
       if (functionName === "positionPortfolioCounts") {
         return {
-          basketCount: 1n,
-          loanCount: 0n,
-          liquidityPositionCount: 0n,
-          globalRewardAssetCount: 0n,
+          morphoMarketCount: 0n,
+          globalRewardAssetCount: 1n,
           riskSeriesCount: 0n,
         };
       }

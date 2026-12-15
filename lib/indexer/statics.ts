@@ -299,6 +299,16 @@ export async function loadRecoverableLoanIds(
   );
 }
 
+export async function loadWalletLoanIds(
+  borrower: Address,
+  indexerUrl?: string | null
+): Promise<bigint[]> {
+  return loadIds(
+    `/wallets/${getAddress(borrower)}/loans`,
+    indexerUrl === undefined ? configuredIndexerUrl() : indexerUrl
+  );
+}
+
 export async function loadWalletV4PositionIds(
   owner: Address,
   indexerUrl?: string | null

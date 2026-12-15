@@ -14,8 +14,8 @@ import {
   basketTokenAbi,
   staticsAbi,
   staticsBasketErrorAbi,
-  staticsCollateralErrorAbi,
   staticsPositionErrorAbi,
+  staticsPositionMarketAbi,
   staticsRewardsErrorAbi,
   staticsTokenErrorAbi,
 } from "@statics-protocol/sdk";
@@ -31,13 +31,6 @@ import { loadOwnedPositionIds } from "@/lib/positions/owner-index";
 import { loadPositionPortfolio } from "@/lib/positions/portfolio";
 import { describeTransportFailure } from "@/lib/protocol/errors";
 
-export type PositionCollateral = Readonly<{
-  basket: BasketRecord;
-  depositedShares: bigint;
-  lockedShares: bigint;
-  withdrawableAfterBlock: bigint;
-}>;
-
 export type PositionReward = Readonly<{
   token: TokenMetadata;
   pending: bigint;
@@ -50,13 +43,11 @@ export type PositionRecord = Readonly<{
   activeLegCount: bigint;
   unresolvedObligationCount: bigint;
   closable: boolean;
-  collateral: readonly PositionCollateral[];
   stakedBalance: bigint;
   linkedGenesisId: bigint;
   claimAssetCount: bigint;
   selectedRewardAssets: readonly Address[];
   rewards: readonly PositionReward[];
-  loanIds: readonly bigint[];
   liquidityPositionIds: readonly bigint[];
   riskSeriesIds: readonly bigint[];
 }>;
@@ -79,7 +70,6 @@ export type RewardCandidate = Readonly<{
 export type PositionCatalog = Readonly<{
   positions: readonly PositionRecord[];
   baskets: readonly BasketRecord[];
-  basketTokenAllowances: Readonly<Record<string, bigint>>;
   rewardCandidates: readonly RewardCandidate[];
   stakingToken: TokenMetadata;
   stakingTokenBalance: bigint;
@@ -106,7 +96,6 @@ async function readOwnedPosition(
   deployment: DollarDeployment,
   wallet: Address,
   positionId: bigint,
-  baskets: readonly BasketRecord[],
   blockNumber: bigint
 ): Promise<PositionRecord> {
   const [state, closable, stake, selectedRewardAssets, linkedGenesisId, portfolio] =
@@ -128,7 +117,7 @@ async function readOwnedPosition(
       publicClient.readContract({
         account: wallet,
         address: deployment.contracts.diamond,
-        abi: staticsAbi,
+        abi: staticsPositionMarketAbi,
         functionName: "stakePosition",
         args: [positionId],
         blockNumber,
@@ -136,7 +125,7 @@ async function readOwnedPosition(
       publicClient.readContract({
         account: wallet,
         address: deployment.contracts.diamond,
-        abi: staticsAbi,
+        abi: staticsPositionMarketAbi,
         functionName: "positionRewardAssets",
         args: [positionId],
         blockNumber,
@@ -148,7 +137,13 @@ async function readOwnedPosition(
         args: [positionId],
         blockNumber,
       }),
-      loadPositionPortfolio(publicClient, deployment.contracts.diamond, positionId, blockNumber),
+      loadPositionPortfolio(
+        publicClient,
+        deployment.contracts.diamond,
+        positionId,
+        blockNumber,
+        Boolean(deployment.liquidity)
+      ),
     ]);
   if (!state.exists) {
     throw new Error(`Position #${positionId.toString()} disappeared from the owner index.`);
@@ -156,36 +151,12 @@ async function readOwnedPosition(
 
   const normalizedSelectedRewardAssets = selectedRewardAssets.map((asset) => getAddress(asset));
   const rewardAssets = [...new Set(portfolio.globalRewardAssets.map((asset) => getAddress(asset)))];
-  const [collateral, pending, rewardMetadata] = await Promise.all([
-    Promise.all(
-      portfolio.basketIds.map(async (basketId): Promise<PositionCollateral | null> => {
-        const basket = baskets.find((candidate) => candidate.basketId === basketId);
-        if (!basket) {
-          throw new Error(
-            `Position #${positionId.toString()} references unavailable basket #${basketId.toString()}.`
-          );
-        }
-        const state = await publicClient.readContract({
-          address: deployment.contracts.diamond,
-          abi: staticsAbi,
-          functionName: "basketCollateralPosition",
-          args: [positionId, basket.basketId],
-          blockNumber,
-        });
-        if (state.depositedShares === 0n && state.lockedShares === 0n) return null;
-        return {
-          basket,
-          depositedShares: state.depositedShares,
-          lockedShares: state.lockedShares,
-          withdrawableAfterBlock: state.withdrawableAfterBlock,
-        };
-      })
-    ),
+  const [pending, rewardMetadata] = await Promise.all([
     rewardAssets.length
       ? publicClient.readContract({
           account: wallet,
           address: deployment.contracts.diamond,
-          abi: staticsAbi,
+          abi: staticsPositionMarketAbi,
           functionName: "pendingRewards",
           args: [positionId, rewardAssets],
           blockNumber,
@@ -203,7 +174,6 @@ async function readOwnedPosition(
     activeLegCount: state.activeLegCount,
     unresolvedObligationCount: state.unresolvedObligationCount,
     closable,
-    collateral: collateral.filter((item): item is PositionCollateral => item !== null),
     stakedBalance: stake.stakedBalance,
     linkedGenesisId,
     claimAssetCount: stake.claimAssetCount,
@@ -212,7 +182,6 @@ async function readOwnedPosition(
       token,
       pending: pending[index] ?? 0n,
     })),
-    loanIds: portfolio.loanIds,
     liquidityPositionIds: portfolio.liquidityPositionIds,
     riskSeriesIds: portfolio.riskSeriesIds,
   };
@@ -265,14 +234,7 @@ export async function loadPositionCatalog(
   const positions = (
     await Promise.all(
       positionIds.map((positionId) =>
-        readOwnedPosition(
-          publicClient,
-          deployment,
-          wallet,
-          positionId,
-          basketCatalog.baskets,
-          latestBlock.number
-        )
+        readOwnedPosition(publicClient, deployment, wallet, positionId, latestBlock.number)
       )
     )
   ).sort((left, right) =>
@@ -298,49 +260,29 @@ export async function loadPositionCatalog(
     }
   }
 
-  const [
-    candidateMetadata,
-    basketTokenAllowances,
-    stakingTokenMetadata,
-    stakingTokenBalance,
-    stakingTokenAllowance,
-  ] = await Promise.all([
-    Promise.all(
-      [...candidateSources.keys()].map((address) =>
-        loadTokenMetadata(publicClient, address, undefined, latestBlock.number)
-      )
-    ),
-    Promise.all(
-      basketCatalog.baskets.map(
-        async (basket) =>
-          [
-            basket.basketId.toString(),
-            await publicClient.readContract({
-              address: basket.token.address,
-              abi: basketTokenAbi,
-              functionName: "allowance",
-              args: [wallet, deployment.contracts.diamond],
-              blockNumber: latestBlock.number,
-            }),
-          ] as const
-      )
-    ),
-    loadTokenMetadata(publicClient, stakingToken, undefined, latestBlock.number),
-    publicClient.readContract({
-      address: stakingToken,
-      abi: basketTokenAbi,
-      functionName: "balanceOf",
-      args: [wallet],
-      blockNumber: latestBlock.number,
-    }),
-    publicClient.readContract({
-      address: stakingToken,
-      abi: basketTokenAbi,
-      functionName: "allowance",
-      args: [wallet, deployment.contracts.diamond],
-      blockNumber: latestBlock.number,
-    }),
-  ]);
+  const [candidateMetadata, stakingTokenMetadata, stakingTokenBalance, stakingTokenAllowance] =
+    await Promise.all([
+      Promise.all(
+        [...candidateSources.keys()].map((address) =>
+          loadTokenMetadata(publicClient, address, undefined, latestBlock.number)
+        )
+      ),
+      loadTokenMetadata(publicClient, stakingToken, undefined, latestBlock.number),
+      publicClient.readContract({
+        address: stakingToken,
+        abi: basketTokenAbi,
+        functionName: "balanceOf",
+        args: [wallet],
+        blockNumber: latestBlock.number,
+      }),
+      publicClient.readContract({
+        address: stakingToken,
+        abi: basketTokenAbi,
+        functionName: "allowance",
+        args: [wallet, deployment.contracts.diamond],
+        blockNumber: latestBlock.number,
+      }),
+    ]);
 
   const rewardCandidates = candidateMetadata
     .map((token) => ({
@@ -352,7 +294,6 @@ export async function loadPositionCatalog(
   return {
     positions,
     baskets: basketCatalog.baskets,
-    basketTokenAllowances: Object.fromEntries(basketTokenAllowances),
     rewardCandidates,
     stakingToken: stakingTokenMetadata,
     stakingTokenBalance,
@@ -429,9 +370,6 @@ const positionErrorMessages: Readonly<Record<string, string>> = {
   InvalidModuleType: "The protocol module reported an invalid position leg type.",
   NoUnresolvedPositionObligation: "This position has no unresolved obligation to clear.",
   ERC721NonexistentToken: "This PositionNFT no longer exists.",
-  PositionSharesLocked: "Loan-locked basket collateral cannot be removed.",
-  PositionDepositTooRecent: "Basket collateral becomes withdrawable in the next block.",
-  InsufficientPositionShares: "The position does not contain that many basket shares.",
   InsufficientStake: "The position does not contain that much staked balance.",
   RewardAssetAlreadyOptedIn: "This reward asset is already selected.",
   RewardAssetNotOptedIn: "This reward asset is not selected.",
@@ -455,7 +393,6 @@ export function describePositionError(error: unknown): string {
   if (data) {
     for (const abi of [
       staticsPositionErrorAbi,
-      staticsCollateralErrorAbi,
       staticsRewardsErrorAbi,
       staticsTokenErrorAbi,
       staticsBasketErrorAbi,
@@ -477,10 +414,6 @@ export function describePositionError(error: unknown): string {
   if (known) return `${known[1]} (${known[0]})`;
   if (/rejected|denied|4001/i.test(message)) return "The wallet request was rejected.";
   return message;
-}
-
-export function unlockedCollateral(collateral: PositionCollateral): bigint {
-  return collateral.depositedShares - collateral.lockedShares;
 }
 
 export function canClosePosition(position: Pick<PositionRecord, "closable">) {

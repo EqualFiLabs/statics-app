@@ -22,6 +22,8 @@ vi.mock("ponder:schema", () =>
       "allocationDirectoryState",
       "activeGenesisCredit",
       "activeLoan",
+      "activatedBasket",
+      "basketConversionMarket",
       "genesisNft",
       "genesisRewardClaim",
       "harvestedFee",
@@ -156,6 +158,55 @@ beforeEach(() => {
     }
   );
 });
+describe("wallet credit event handlers", () => {
+  it("tracks the borrower through origination, extension, repayment and recovery", async () => {
+    const borrower = `0x${"a".repeat(40)}`;
+    const payer = `0x${"b".repeat(40)}`;
+    const loanEvent = (name: string, args: object, blockNumber: bigint) =>
+      handlers.get(`Statics:${name}`)!({
+        event: { ...base, args, block: { ...base.block, number: blockNumber } },
+        context: { db, client: { readContract } },
+      });
+    readContract.mockResolvedValue(3_600n);
+    for (const loanId of [1n, 2n]) {
+      await loanEvent(
+        "LoanOriginated",
+        { loanId, borrower, receiver: payer, basketId: 7n, maturity: 20_000 },
+        100n
+      );
+    }
+    expect(rows.get("activeLoan:genesis:1")).toEqual({
+      key: "genesis:1",
+      deploymentId: "genesis",
+      id: 1n,
+      borrower,
+      basketId: 7n,
+      maturity: 20_000n,
+      recoverableAt: 23_600n,
+      updatedAtBlock: 100n,
+    });
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        functionName: "recoveryGracePeriod",
+        blockNumber: 100n,
+      })
+    );
+
+    await loanEvent("LoanExtended", { loanId: 1n, maturity: 25_000 }, 101n);
+    expect(rows.get("activeLoan:genesis:1")).toMatchObject({
+      borrower,
+      maturity: 25_000n,
+      recoverableAt: 28_600n,
+      updatedAtBlock: 101n,
+    });
+    await loanEvent("LoanRepaid", { loanId: 1n, borrower, payer }, 102n);
+    expect(rows.has("activeLoan:genesis:1")).toBe(false);
+    expect(rows.get("activeLoan:genesis:2")).toMatchObject({ borrower });
+    await loanEvent("LoanRecovered", { loanId: 2n, borrower, caller: payer }, 103n);
+    expect(rows.has("activeLoan:genesis:2")).toBe(false);
+  });
+});
+
 describe("actual Phase 1 event handlers", () => {
   it("stores ending state for multiple allocation changes and wrapped wallet calls", async () => {
     await run("PositionGaugeAllocationsSet", base);
@@ -668,4 +719,32 @@ it("updates default hook rates without overwriting overrides or another deployme
     outputFeePips: 0,
     updatedAtBlock: 101n,
   });
+});
+
+it("indexes conversion registration and retirement without creating an AMM pool", async () => {
+  const basketId = 7n;
+  const token = `0x${"2".repeat(40)}`;
+  const creator = `0x${"3".repeat(40)}`;
+  const quote = `0x${"4".repeat(40)}`;
+  const context = { db };
+  await handlers.get("Statics:BasketLaunched")!({
+    context,
+    event: { ...base, args: { basketId, token, creator } },
+  });
+  await handlers.get("Statics:BasketConversionMarketCreated")!({
+    context,
+    event: { ...base, args: { poolId, basketId, quote } },
+  });
+  await handlers.get("Statics:BasketConversionMarketDecommissioned")!({
+    context,
+    event: { ...base, block: { ...base.block, number: 110n }, args: { poolId } },
+  });
+  expect(rows.get("activatedBasket:genesis:7")).toMatchObject({ token, creator, block: 100n });
+  expect(rows.get(`basketConversionMarket:genesis:${poolId}`)).toMatchObject({
+    basketId,
+    quote,
+    createdAtBlock: 100n,
+    retiredAtBlock: 110n,
+  });
+  expect([...rows.keys()].some((key) => key.startsWith("publicPool:"))).toBe(false);
 });

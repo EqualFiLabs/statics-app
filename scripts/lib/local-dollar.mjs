@@ -48,7 +48,13 @@ const genesisLabels = {
   avatarSvg: "STATICS_AVATAR_SVG_ADDRESS",
 };
 
-export async function deployLocalDollar({ protocolRoot, rpcUrl, privateKey, quiet = false }) {
+export async function deployLocalDollar({
+  protocolRoot,
+  rpcUrl,
+  privateKey,
+  quiet = false,
+  requireGenesis = true,
+}) {
   if (!privateKey) {
     throw new Error("PRIVATE_KEY is required for local deployment and is never persisted.");
   }
@@ -99,11 +105,13 @@ export async function deployLocalDollar({ protocolRoot, rpcUrl, privateKey, quie
     if (!match) throw new Error(`Forge output did not include ${label}.`);
     pegged[name] = match[1];
   }
-  const genesis = {};
-  for (const [name, label] of Object.entries(genesisLabels)) {
-    const match = output.match(new RegExp(`${label}\\s+(0x[a-fA-F0-9]{40})`));
-    if (!match) throw new Error(`Forge output did not include ${label}.`);
-    genesis[name] = match[1];
+  const genesis = requireGenesis ? {} : undefined;
+  if (genesis) {
+    for (const [name, label] of Object.entries(genesisLabels)) {
+      const match = output.match(new RegExp(`${label}\\s+(0x[a-fA-F0-9]{40})`));
+      if (!match) throw new Error(`Forge output did not include ${label}.`);
+      genesis[name] = match[1];
+    }
   }
 
   const runtimeCodeHashes = {};
@@ -123,12 +131,14 @@ export async function deployLocalDollar({ protocolRoot, rpcUrl, privateKey, quie
     if (!code || code === "0x") throw new Error(`${name} has no runtime code after deployment.`);
     pegged[`${name}CodeHash`] = keccak256(code);
   }
-  for (const name of ["token", "collection", "renderer", "avatarSvg"]) {
-    const code = await client.getCode({ address: genesis[name] });
-    if (!code || code === "0x") {
-      throw new Error(`${name} has no runtime code after deployment.`);
+  if (genesis) {
+    for (const name of ["token", "collection", "renderer", "avatarSvg"]) {
+      const code = await client.getCode({ address: genesis[name] });
+      if (!code || code === "0x") {
+        throw new Error(`${name} has no runtime code after deployment.`);
+      }
+      genesis[`${name}CodeHash`] = keccak256(code);
     }
-    genesis[`${name}CodeHash`] = keccak256(code);
   }
 
   const protocolCommit = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -140,7 +150,7 @@ export async function deployLocalDollar({ protocolRoot, rpcUrl, privateKey, quie
     deploymentStartBlock,
     contracts,
     runtimeCodeHashes,
-    genesis,
+    ...(genesis && { genesis }),
     liquidity: {
       contracts: liquidityContracts,
       runtimeCodeHashes: liquidityRuntimeCodeHashes,
@@ -164,7 +174,7 @@ export async function seedLocalBasket({ deployment, rpcUrl, privateKey, basket =
       throw new Error(`Local fixture transaction ${hash} reverted.`);
     return receipt;
   };
-  const [basketId, creationFee, currentBlock] = await Promise.all([
+  const [basketId, creationFee, polActivationFee, currentBlock] = await Promise.all([
     publicClient.readContract({
       address: deployment.contracts.diamond,
       abi: staticsAbi,
@@ -174,6 +184,11 @@ export async function seedLocalBasket({ deployment, rpcUrl, privateKey, basket =
       address: deployment.contracts.diamond,
       abi: staticsAbi,
       functionName: "creationFee",
+    }),
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsAbi,
+      functionName: "protocolPolActivationFee",
     }),
     publicClient.getBlock(),
   ]);
@@ -231,12 +246,16 @@ export async function seedLocalBasket({ deployment, rpcUrl, privateKey, basket =
       loanDuration: 30 * 24 * 60 * 60,
     },
     assets.map(() => ({
+      lpFee: 3_000,
+      tickSpacing: 60,
       sqrtPriceAssetPerBasketX96: Q96,
       pairedAssetAmount: parseEther("1"),
+      activateManagedPol: true,
     })),
     maxAmountsIn,
     currentBlock.timestamp + 3_600n,
-    creationFee
+    creationFee,
+    polActivationFee
   );
   await publicClient.call({
     account: account.address,

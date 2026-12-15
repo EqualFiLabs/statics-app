@@ -66,7 +66,7 @@ import {
   useProtocolSurface,
 } from "@/components/protocol/ProtocolAvailability";
 import { deriveSurfaceState } from "@/lib/surface-state";
-import { claimablePositionRewards } from "@/lib/positions/positions";
+import { claimablePositionRewards, loadPositionCatalog } from "@/lib/positions/positions";
 import { loadLoanCatalog } from "@/lib/loans/loans";
 import { loadBasketRewardSummary, totalRewardsByAsset } from "@/lib/baskets/rewards";
 import { readEvesMarketUrl } from "@/lib/site-config";
@@ -353,23 +353,6 @@ function DollarOverviewConnected({
   );
 }
 
-/**
- * Where the rest of a portfolio is reached from.
- *
- * The preview overview has always shown this grid; the connected one showed
- * only the Dollar card, so signing in gave you less than the mock. It is also
- * the precondition for taking Positions and Loans out of the sidebar: a
- * destination needs somewhere to be reached from before its nav entry goes.
- */
-/**
- * The rest of a portfolio, and what it has earned.
- *
- * This is where a new user lands, so it has to answer three things without a
- * click: what do I hold, what has it earned, and what do I do if the answer to
- * both is nothing. The earned figure is the whole pitch made concrete -- a
- * deposited basket accumulates more of the assets it holds -- so it leads, in
- * those assets, rather than being a count of claims buried in a tile.
- */
 function OverviewPortfolio({
   wallet,
   deployment,
@@ -380,49 +363,48 @@ function OverviewPortfolio({
   const t = useTranslations("dollar");
   const publicClient = usePublicClient();
 
-  // loadLoanCatalog loads the position catalog internally, so one read covers
-  // positions, deposited baskets and loans.
   const catalog = useQuery({
     queryKey: ["overview-portfolio", deployment.protocolCommit, wallet],
     enabled: Boolean(publicClient),
-    queryFn: () => {
+    queryFn: async () => {
       if (!publicClient) {
         throw new Error("No verified Statics deployment is configured.");
       }
-      return loadLoanCatalog(publicClient, deployment, wallet);
+      const [loans, positions] = await Promise.all([
+        loadLoanCatalog(publicClient, deployment, wallet),
+        loadPositionCatalog(publicClient, deployment, wallet),
+      ]);
+      return { loans, positions: positions.positions };
     },
   });
 
   const positions = catalog.data?.positions ?? [];
 
   const basketRewards = useQuery({
-    queryKey: [
-      "overview-basket-rewards",
-      deployment.protocolCommit,
-      wallet,
-      positions.map((position) => `${position.positionId}:${position.collateral.length}`).join(","),
-    ],
-    enabled: Boolean(publicClient) && Boolean(catalog.data),
+    queryKey: ["overview-basket-rewards", deployment.protocolCommit, wallet],
+    enabled: Boolean(publicClient),
     queryFn: () => {
       if (!publicClient) {
         throw new Error("No verified Statics deployment is configured.");
       }
-      return loadBasketRewardSummary(publicClient, deployment, positions);
+      return loadBasketRewardSummary(publicClient, deployment, wallet);
     },
   });
 
-  const depositedBaskets = positions.reduce(
-    (total, position) => total + position.collateral.length,
-    0
-  );
-  const loans = catalog.data?.ownedLoans.length ?? 0;
+  const walletBaskets =
+    catalog.data?.loans.baskets.filter((basket) => basket.walletBalance > 0n).length ?? 0;
+  const loans = catalog.data?.loans.ownedLoans.length ?? 0;
   const stakingClaims = positions.reduce(
     (total, position) => total + claimablePositionRewards(position.rewards).length,
     0
   );
   const earned = basketRewards.data ? totalRewardsByAsset(basketRewards.data.entries) : [];
   const hasNothing =
-    Boolean(catalog.data) && positions.length === 0 && depositedBaskets === 0 && loans === 0;
+    Boolean(catalog.data && basketRewards.data) &&
+    positions.length === 0 &&
+    walletBaskets === 0 &&
+    loans === 0 &&
+    earned.length === 0;
 
   if (hasNothing) {
     return (
@@ -461,7 +443,7 @@ function OverviewPortfolio({
         {overviewTiles.map((tile) => {
           const values = {
             positions: positions.length,
-            baskets: depositedBaskets,
+            baskets: walletBaskets,
             loans,
             rewards: stakingClaims,
           };

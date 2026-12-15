@@ -12,26 +12,26 @@ import {
   BasketStatus,
   LOAN_RECOVERY_GRACE_PERIOD,
   basketTokenAbi,
-  staticsAbi,
   staticsBasketErrorAbi,
-  staticsCollateralErrorAbi,
   staticsLendingErrorAbi,
-  staticsPositionErrorAbi,
   staticsTokenErrorAbi,
-  type LoanSnapshot,
 } from "@statics-protocol/sdk";
 
-import { loadTokenMetadata, type BasketRecord, type TokenMetadata } from "@/lib/baskets/baskets";
-import type { DollarDeployment } from "@/lib/dollar/deployment";
-import { loadRecoverableLoanIds } from "@/lib/indexer/statics";
-import { describeTransportFailure } from "@/lib/protocol/errors";
 import {
-  loadPositionCatalog,
-  unlockedCollateral,
-  type PositionCatalog,
-  type PositionCollateral,
-  type PositionRecord,
-} from "@/lib/positions/positions";
+  discoverWalletLoanIds,
+  staticsBasketWalletTokenAbi,
+  staticsWalletCreditAbi,
+} from "@statics-protocol/sdk/basket-wallet";
+
+import {
+  loadBasketCatalog,
+  loadTokenMetadata,
+  type BasketRecord,
+  type TokenMetadata,
+} from "@/lib/baskets/baskets";
+import type { DollarDeployment } from "@/lib/dollar/deployment";
+import { loadRecoverableLoanIds, loadWalletLoanIds } from "@/lib/indexer/statics";
+import { describeTransportFailure } from "@/lib/protocol/errors";
 
 export type LoanTimeline = "active" | "grace" | "recoverable";
 export type LoanMode = "borrow" | "repay" | "extend" | "recover";
@@ -46,27 +46,30 @@ export type LoanQuoteState = "idle" | "refreshing" | "ready" | "error";
 export type LoanAsset = Readonly<{
   token: TokenMetadata;
   principal: bigint;
+  repaymentAmount: bigint;
   walletBalance: bigint;
   allowance: bigint;
 }>;
 
 export type LoanRecord = Readonly<{
   loanId: bigint;
-  positionId: bigint;
-  positionOwner: Address;
+  borrower: Address;
   basket: BasketRecord;
   collateralShares: bigint;
+  debtShares: bigint;
+  penaltyShares: bigint;
   feeShares: bigint;
   maturity: bigint;
+  recoverableAt: bigint;
   assets: readonly LoanAsset[];
   walletOwned: boolean;
   timeline: LoanTimeline;
 }>;
 
 export type LoanCatalog = Readonly<{
+  requestedLoan?: LoanRecord;
   ownedLoans: readonly LoanRecord[];
   publicRecoverableLoans: readonly LoanRecord[];
-  positions: readonly PositionRecord[];
   baskets: readonly BasketRecord[];
   currentBlock: bigint;
   currentTimestamp: bigint;
@@ -78,7 +81,7 @@ export type BorrowQuote = Readonly<{
   sharesIn: bigint;
   feeShares: bigint;
   collateralShares: bigint;
-  /** Shares burned on repayment. */
+  /** Shares accounting for the recovered principal when an expired loan is recovered. */
   debtShares: bigint;
   /** Creator-configured recovery penalty, charged only if the loan expires. */
   penaltyShares: bigint;
@@ -129,36 +132,20 @@ function compareDescending(left: bigint, right: bigint): number {
   return left === right ? 0 : left > right ? -1 : 1;
 }
 
-function normalizeLoan(
-  snapshot: Omit<LoanSnapshot, "maturity"> & { maturity: number | bigint }
-): LoanSnapshot {
-  return {
-    positionId: snapshot.positionId,
-    basketId: snapshot.basketId,
-    collateralShares: snapshot.collateralShares,
-    feeShares: snapshot.feeShares,
-    debtShares: snapshot.debtShares,
-    penaltyShares: snapshot.penaltyShares,
-    maturity: BigInt(snapshot.maturity),
-    assets: snapshot.assets.map((asset) => getAddress(asset)),
-    principals: snapshot.principals,
-  };
-}
-
 async function loadLoanRecord(
   publicClient: PublicClient,
   deployment: DollarDeployment,
   wallet: Address,
   loanId: bigint,
-  positionCatalog: PositionCatalog,
+  baskets: readonly BasketRecord[],
   currentTimestamp: bigint,
   recoveryGracePeriod: bigint,
   blockNumber: bigint
 ): Promise<LoanRecord | null> {
-  const raw = await publicClient
+  const snapshot = await publicClient
     .readContract({
       address: deployment.contracts.diamond,
-      abi: staticsAbi,
+      abi: staticsWalletCreditAbi,
       functionName: "loan",
       args: [loanId],
       blockNumber,
@@ -167,10 +154,9 @@ async function loadLoanRecord(
       if (isLoanNotFoundError(error)) return null;
       throw error;
     });
-  if (!raw) return null;
+  if (!snapshot) return null;
 
-  const snapshot = normalizeLoan(raw);
-  const basket = positionCatalog.baskets.find((item) => item.basketId === snapshot.basketId);
+  const basket = baskets.find((item) => item.basketId === snapshot.basketId);
   if (!basket) {
     throw new Error(
       `Loan #${loanId.toString()} references unavailable basket #${snapshot.basketId.toString()}.`
@@ -180,90 +166,105 @@ async function loadLoanRecord(
     throw new Error(`Loan #${loanId.toString()} returned an invalid principal vector.`);
   }
 
-  const [positionOwner, assets] = await Promise.all([
-    publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "ownerOf",
-      args: [snapshot.positionId],
-      blockNumber,
-    }),
-    Promise.all(
-      snapshot.assets.map(async (address, index): Promise<LoanAsset> => {
-        const known = basket.constituents.find((item) => item.token.address === address);
-        const [token, walletBalance, allowance] = await Promise.all([
-          known
-            ? Promise.resolve(known.token)
-            : loadTokenMetadata(publicClient, address, undefined, blockNumber),
-          publicClient.readContract({
-            address,
-            abi: basketTokenAbi,
-            functionName: "balanceOf",
-            args: [wallet],
-            blockNumber,
-          }),
-          publicClient.readContract({
-            address,
-            abi: basketTokenAbi,
-            functionName: "allowance",
-            args: [wallet, deployment.contracts.diamond],
-            blockNumber,
-          }),
-        ]);
-        return {
-          token,
-          principal: snapshot.principals[index] ?? 0n,
-          walletBalance,
-          allowance,
-        };
-      })
-    ),
-  ]);
-  const normalizedOwner = getAddress(positionOwner);
-  const walletOwned =
-    normalizedOwner === wallet &&
-    positionCatalog.positions.some((position) => position.positionId === snapshot.positionId);
+  const assets = await Promise.all(
+    snapshot.assets.map(async (address, index): Promise<LoanAsset> => {
+      const known = basket.constituents.find((item) => item.token.address === address);
+      const [token, walletBalance, allowance] = await Promise.all([
+        known
+          ? Promise.resolve(known.token)
+          : loadTokenMetadata(publicClient, address, undefined, blockNumber),
+        publicClient.readContract({
+          address,
+          abi: basketTokenAbi,
+          functionName: "balanceOf",
+          args: [wallet],
+          blockNumber,
+        }),
+        publicClient.readContract({
+          address,
+          abi: basketTokenAbi,
+          functionName: "allowance",
+          args: [wallet, deployment.contracts.diamond],
+          blockNumber,
+        }),
+      ]);
+      return {
+        token,
+        principal: snapshot.principals[index] ?? 0n,
+        repaymentAmount: known?.impaired ? 0n : snapshot.principals[index],
+        walletBalance,
+        allowance,
+      };
+    })
+  );
+  const borrower = getAddress(snapshot.borrower);
+  const walletOwned = borrower === getAddress(wallet);
 
   return {
     loanId,
-    positionId: snapshot.positionId,
-    positionOwner: normalizedOwner,
+    borrower,
     basket,
     collateralShares: snapshot.collateralShares,
+    debtShares: snapshot.debtShares,
+    penaltyShares: snapshot.penaltyShares,
     feeShares: snapshot.feeShares,
-    maturity: snapshot.maturity,
+    maturity: BigInt(snapshot.maturity),
+    recoverableAt: BigInt(snapshot.maturity) + recoveryGracePeriod,
     assets,
     walletOwned,
-    timeline: loanTimeline(snapshot.maturity, currentTimestamp, recoveryGracePeriod),
+    timeline: loanTimeline(BigInt(snapshot.maturity), currentTimestamp, recoveryGracePeriod),
   };
 }
 
 export async function loadLoanCatalog(
   publicClient: PublicClient,
   deployment: DollarDeployment,
-  wallet: Address
+  wallet: Address,
+  requestedLoanId?: bigint
 ): Promise<LoanCatalog> {
   const latestBlock = await publicClient.getBlock({ blockTag: "latest" });
-  const [positionCatalog, recoveryGracePeriod] = await Promise.all([
-    loadPositionCatalog(publicClient, deployment, wallet, latestBlock.number),
+  const warnings: string[] = [];
+  const [basketCatalog, recoveryGracePeriod, ownedIds, recoverableIds] = await Promise.all([
+    loadBasketCatalog(publicClient, deployment, wallet, latestBlock.number),
     publicClient.readContract({
       address: deployment.contracts.diamond,
-      abi: staticsAbi,
+      abi: staticsWalletCreditAbi,
       functionName: "recoveryGracePeriod",
       blockNumber: latestBlock.number,
     }),
+    discoverWalletLoanIds(
+      publicClient,
+      deployment.contracts.diamond,
+      wallet,
+      deployment.deploymentStartBlock,
+      latestBlock.number
+    ).catch(async () => {
+      try {
+        const indexedLoans = await loadWalletLoanIds(wallet);
+        warnings.push("Showing indexed wallet loans. Enter a loan ID to look up any recent loan.");
+        return indexedLoans;
+      } catch {
+        warnings.push(
+          "Wallet loan discovery is temporarily unavailable. Enter a loan ID to look it up."
+        );
+        return [];
+      }
+    }),
+    loadRecoverableLoanIds(latestBlock.timestamp).catch(() => {
+      warnings.push(
+        "The public recovery queue is temporarily unavailable. Enter a loan ID to look it up."
+      );
+      return [] as bigint[];
+    }),
   ]);
-  const warnings: string[] = [];
-  let recoverableIds: bigint[] = [];
-  try {
-    recoverableIds = await loadRecoverableLoanIds(latestBlock.timestamp);
-  } catch {
-    warnings.push(
-      "Public recoverable-loan discovery is temporarily unavailable; your current loans are still shown."
-    );
-  }
-  const ownedIds = positionCatalog.positions.flatMap((position) => position.loanIds);
-  const activeIds = [...new Set([...ownedIds, ...recoverableIds].map(String))].map(BigInt);
+  if (basketCatalog.warning) warnings.push(basketCatalog.warning);
+  const activeIds = [
+    ...new Set([
+      ...ownedIds,
+      ...recoverableIds,
+      ...(requestedLoanId === undefined ? [] : [requestedLoanId]),
+    ]),
+  ];
   const records = await Promise.all(
     activeIds.map((loanId) =>
       loadLoanRecord(
@@ -271,7 +272,7 @@ export async function loadLoanCatalog(
         deployment,
         wallet,
         loanId,
-        positionCatalog,
+        basketCatalog.baskets,
         latestBlock.timestamp,
         recoveryGracePeriod,
         latestBlock.number
@@ -286,14 +287,14 @@ export async function loadLoanCatalog(
   }
 
   return {
+    requestedLoan: loans.find((loan) => loan.loanId === requestedLoanId),
     ownedLoans: loans
       .filter((loan) => loan.walletOwned)
       .sort((left, right) => compareDescending(left.loanId, right.loanId)),
     publicRecoverableLoans: loans
       .filter((loan) => !loan.walletOwned && loan.timeline === "recoverable")
       .sort((left, right) => compareDescending(left.loanId, right.loanId)),
-    positions: positionCatalog.positions,
-    baskets: positionCatalog.baskets,
+    baskets: basketCatalog.baskets,
     currentBlock: latestBlock.number,
     currentTimestamp: latestBlock.timestamp,
     warnings,
@@ -308,12 +309,10 @@ export async function loadBorrowQuote(
 ): Promise<BorrowQuote> {
   const result = await publicClient.readContract({
     address: deployment.contracts.diamond,
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "quoteBorrow",
     args: [basketId, sharesIn],
   });
-  // quoteBorrow returns a named struct as of protocol 39156bc, which also
-  // added the debt and recovery-penalty shares.
   if (result.assets.length !== result.principals.length || result.principals.some((a) => a <= 0n)) {
     throw new Error("The current borrow quote returned an invalid principal vector.");
   }
@@ -336,7 +335,7 @@ export async function loadExtensionQuote(
 ): Promise<ExtensionQuote> {
   const [assets, requiredFees] = await publicClient.readContract({
     address: deployment.contracts.diamond,
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "quoteExtension",
     args: [loanId],
   });
@@ -345,6 +344,28 @@ export async function loadExtensionQuote(
   }
   return { loanId, assets: assets.map((asset) => getAddress(asset)), requiredFees };
 }
+
+export async function loadRecoveryQuote(
+  publicClient: PublicClient,
+  deployment: DollarDeployment,
+  loanId: bigint
+) {
+  const quote = await publicClient.readContract({
+    address: deployment.contracts.diamond,
+    abi: staticsWalletCreditAbi,
+    functionName: "quoteRecovery",
+    args: [loanId],
+  });
+  if (
+    quote.assets.length !== quote.callerAmounts.length ||
+    quote.assets.length !== quote.protocolAmounts.length
+  ) {
+    throw new Error("The current recovery quote returned an invalid payout vector.");
+  }
+  return { ...quote, loanId, assets: quote.assets.map((asset) => getAddress(asset)) };
+}
+
+export type RecoveryQuote = Awaited<ReturnType<typeof loadRecoveryQuote>>;
 
 export function validateExtensionGrossAmounts(
   grossAmounts: readonly bigint[],
@@ -403,15 +424,15 @@ export function deriveLoanActionAvailability(input: {
       return {
         kind: "blocked",
         label: "Borrow unavailable",
-        reason: "This position does not contain enough unlocked basket collateral.",
+        reason: "Your wallet does not have enough spendable BasketToken shares.",
         executable: false,
       };
     }
-  } else if (!input.walletOwned && input.mode !== "recover") {
+  } else if (!input.walletOwned && input.mode === "extend") {
     return {
       kind: "blocked",
-      label: `${input.mode === "extend" ? "Extension" : "Repayment"} unavailable`,
-      reason: "This wallet does not own the loan's PositionNFT.",
+      label: "Extension unavailable",
+      reason: "Only the borrowing wallet can extend this loan.",
       executable: false,
     };
   }
@@ -491,37 +512,22 @@ export function deriveLoanActionAvailability(input: {
   return { kind: "execute", label, reason: null, executable: true };
 }
 
-export function findPositionCollateral(
-  position: PositionRecord | undefined,
-  basketId: bigint
-): PositionCollateral | undefined {
-  return position?.collateral.find((item) => item.basket.basketId === basketId);
-}
-
-export function borrowableCollateral(
-  position: PositionRecord | undefined,
-  basketId: bigint
-): bigint {
-  const collateral = findPositionCollateral(position, basketId);
-  return collateral ? unlockedCollateral(collateral) : 0n;
-}
-
 const loanErrorMessages: Readonly<Record<string, string>> = {
   BasketNotFound: "This loan's basket no longer exists.",
   LoanNotFound: "This loan no longer exists.",
   InvalidReceiver: "The principal receiver is invalid.",
   InvalidShares: "Enter a valid BasketToken share amount.",
+  InsufficientSpendableBalance: "This wallet no longer has enough spendable BasketToken shares.",
+  InvalidCreditLock: "The current credit lock could not be applied. Refresh the loan state.",
   ZeroPrincipal: "The requested borrow would produce a zero principal.",
   ActionPaused: "Lending is currently paused.",
   InsufficientVaultBalance: "The basket vault cannot fund this principal vector.",
+  UnauthorizedBorrower: "Only the borrowing wallet can extend this loan.",
   LoanExpired: "This loan has matured and can no longer be extended.",
   LoanNotRecoverable: "The recovery grace period has not ended.",
   MaturityOverflow: "This loan cannot be extended beyond the protocol time limit.",
   InsufficientTransferReceived: "A transferred asset arrived below the required amount.",
   InvalidExtensionInputLength: "The extension must provide one amount per principal asset.",
-  NotPositionOwnerOrApproved: "This wallet does not own or control the PositionNFT.",
-  PositionSharesLocked: "The requested BasketToken collateral is not unlocked.",
-  InsufficientPositionShares: "The PositionNFT does not contain enough basket collateral.",
   ERC20InsufficientBalance: "The wallet does not have enough of the required token.",
   ERC20InsufficientAllowance: "Approve the exact required token amount before continuing.",
 };
@@ -551,8 +557,7 @@ export function describeLoanError(error: unknown): string {
   if (data) {
     for (const abi of [
       staticsLendingErrorAbi,
-      staticsPositionErrorAbi,
-      staticsCollateralErrorAbi,
+      staticsBasketWalletTokenAbi,
       staticsTokenErrorAbi,
       staticsBasketErrorAbi,
     ]) {

@@ -1,4 +1,4 @@
-import { type Address, type ContractEventArgs, type Hex } from "viem";
+import { type Address, type ContractEventArgs, type Hex, type PublicClient } from "viem";
 export { robinhoodChain } from "./generated/robinhoodChain.js";
 export * from "./gauge-incentives.js";
 export * from "./market-tape.js";
@@ -52,13 +52,6 @@ export type DopplerGenesisCurve = {
     shareWad: bigint;
     staticsAmount: bigint;
 };
-export type MorphoMarketParams = {
-    loanToken: Address;
-    collateralToken: Address;
-    oracle: Address;
-    irm: Address;
-    lltv: bigint;
-};
 export type MorphoMarket = {
     totalSupplyAssets: bigint;
     totalSupplyShares: bigint;
@@ -71,12 +64,6 @@ export type MorphoPosition = {
     supplyShares: bigint;
     borrowShares: bigint;
     collateral: bigint;
-};
-export type StaticsMorphoMarket = {
-    params: MorphoMarketParams;
-    kind: number;
-    mode: number;
-    basketId: bigint;
 };
 export type StaticsMorphoPosition = {
     trackedCollateral: bigint;
@@ -2645,12 +2632,6 @@ export type CreateBasketParams = {
     recoveryPenaltyBps: number;
     loanDuration: number;
 };
-export type PoolLaunchParams = {
-    lpFee: number;
-    tickSpacing: number;
-    sqrtPriceAssetPerBasketX96: bigint;
-    pairedAssetAmount: bigint;
-};
 export type PoolSwapFeeRate = {
     inputFeePips: bigint;
     outputFeePips: bigint;
@@ -2903,24 +2884,6 @@ export type BorrowQuote = {
         amount: bigint;
     }[];
 };
-export type LoanSnapshot = {
-    positionId: bigint;
-    basketId: bigint;
-    collateralShares: bigint;
-    feeShares: bigint;
-    debtShares: bigint;
-    penaltyShares: bigint;
-    maturity: bigint;
-    assets: readonly Address[];
-    principals: readonly bigint[];
-};
-export type PositionPortfolioCounts = {
-    basketCount: bigint;
-    loanCount: bigint;
-    globalRewardAssetCount: bigint;
-    riskSeriesCount: bigint;
-    morphoMarketCount: bigint;
-};
 export type RecoveryQuote = {
     recoverableAt: bigint;
     burnShares: bigint;
@@ -3033,6 +2996,1510 @@ export declare function quoteExtension(snapshot: BasketSnapshot, principals: rea
 }[];
 export declare function allowsExposureIncrease(status: BasketStatus): boolean;
 export declare const staticsAbi: readonly [{
+    readonly name: "borrow";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "sharesIn";
+    }, {
+        readonly type: "address";
+        readonly name: "receiver";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "principals";
+    }];
+}, {
+    readonly name: "extend";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "grossAmountsIn";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "receivedAmounts";
+    }];
+}, {
+    readonly name: "loan";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "address";
+            readonly name: "borrower";
+        }, {
+            readonly type: "uint256";
+            readonly name: "basketId";
+        }, {
+            readonly type: "uint256";
+            readonly name: "collateralShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "feeShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "debtShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "penaltyShares";
+        }, {
+            readonly type: "uint40";
+            readonly name: "maturity";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "principals";
+        }];
+    }];
+}, {
+    readonly name: "outstandingPrincipal";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}, {
+    readonly name: "quoteBorrow";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "sharesIn";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "uint256";
+            readonly name: "feeShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "collateralShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "debtShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "penaltyShares";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "principals";
+        }];
+        readonly name: "result";
+    }];
+}, {
+    readonly name: "quoteExtension";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "address[]";
+        readonly name: "assets";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "requiredFees";
+    }];
+}, {
+    readonly name: "quoteRecovery";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "uint256";
+            readonly name: "recoverableAt";
+        }, {
+            readonly type: "uint256";
+            readonly name: "burnShares";
+        }, {
+            readonly type: "uint256";
+            readonly name: "unlockedShares";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "callerAmounts";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "protocolAmounts";
+        }];
+        readonly name: "result";
+    }];
+}, {
+    readonly name: "recover";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly name: "recoveryGracePeriod";
+    readonly type: "function";
+    readonly stateMutability: "pure";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}, {
+    readonly name: "repay";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly name: "LoanExtended";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint40";
+        readonly name: "maturity";
+    }];
+}, {
+    readonly name: "LoanExtensionFeePaid";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "requiredFee";
+    }, {
+        readonly type: "uint256";
+        readonly name: "receivedFee";
+    }];
+}, {
+    readonly name: "LoanImpairedPrincipalWrittenOff";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "principal";
+    }];
+}, {
+    readonly name: "LoanOriginated";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "borrower";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "receiver";
+    }, {
+        readonly type: "uint256";
+        readonly name: "sharesIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "feeShares";
+    }, {
+        readonly type: "uint256";
+        readonly name: "collateralShares";
+    }, {
+        readonly type: "uint256";
+        readonly name: "debtShares";
+    }, {
+        readonly type: "uint256";
+        readonly name: "penaltyShares";
+    }, {
+        readonly type: "uint40";
+        readonly name: "maturity";
+    }];
+}, {
+    readonly name: "LoanRecovered";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "borrower";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "caller";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "burnedShares";
+    }, {
+        readonly type: "uint256";
+        readonly name: "unlockedShares";
+    }];
+}, {
+    readonly name: "LoanRepaid";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "borrower";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "payer";
+        readonly indexed: true;
+    }];
+}, {
+    readonly name: "RecoveryPenaltyDistributed";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "callerAmount";
+    }, {
+        readonly type: "uint256";
+        readonly name: "callerReceived";
+    }, {
+        readonly type: "uint256";
+        readonly name: "protocolAmount";
+    }];
+}, {
+    readonly name: "borrowAndProvideLiquidity";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "sharesIn";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "address";
+            readonly name: "asset";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickLower";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickUpper";
+        }, {
+            readonly type: "uint256";
+            readonly name: "liquidity";
+        }, {
+            readonly type: "uint256";
+            readonly name: "amount0Max";
+        }, {
+            readonly type: "uint256";
+            readonly name: "amount1Max";
+        }, {
+            readonly type: "uint256";
+            readonly name: "deadline";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "address";
+        readonly name: "lpRecipient";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "v4TokenIds";
+    }];
+}, {
+    readonly name: "BorrowedLiquidityPositionMinted";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "v4TokenId";
+    }, {
+        readonly type: "address";
+        readonly name: "recipient";
+    }, {
+        readonly type: "uint256";
+        readonly name: "liquidity";
+    }, {
+        readonly type: "uint256";
+        readonly name: "spent0";
+    }, {
+        readonly type: "uint256";
+        readonly name: "spent1";
+    }, {
+        readonly type: "uint256";
+        readonly name: "refund0";
+    }, {
+        readonly type: "uint256";
+        readonly name: "refund1";
+    }];
+}, {
+    readonly name: "BorrowedLiquidityProvided";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "loanId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "borrower";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "lpRecipient";
+    }, {
+        readonly type: "uint256";
+        readonly name: "sharesIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketSharesMinted";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "v4TokenIds";
+    }];
+}, {
+    readonly name: "basketHolderEarned";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "account";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "basketHolderRewardReserve";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "basketHolderThirdPartyClaimsAllowed";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "account";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bool";
+    }];
+}, {
+    readonly name: "claimBasketHolderReward";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "paid";
+    }];
+}, {
+    readonly name: "claimBasketHolderRewardFor";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "account";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "paid";
+    }];
+}, {
+    readonly name: "claimForMany";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }, {
+        readonly type: "address[]";
+        readonly name: "accounts";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "totalPaid";
+    }];
+}, {
+    readonly name: "fundBasketHolderRewards";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }, {
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "received";
+    }];
+}, {
+    readonly name: "setBasketHolderThirdPartyClaimsAllowed";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "bool";
+        readonly name: "allowed";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly name: "syncBasketHolderRewardDust";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "BasketHolderRewardClaimed";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "account";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "BasketHolderRewardDustRouted";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "BasketHolderRewardsFunded";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "funder";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
+    readonly name: "BasketHolderThirdPartyClaimsPreferenceSet";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "account";
+        readonly indexed: true;
+    }, {
+        readonly type: "bool";
+        readonly name: "allowed";
+    }];
+}, {
+    readonly name: "positionPortfolioCounts";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "positionId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "uint256";
+            readonly name: "globalRewardAssetCount";
+        }, {
+            readonly type: "uint256";
+            readonly name: "riskSeriesCount";
+        }, {
+            readonly type: "uint256";
+            readonly name: "morphoMarketCount";
+        }];
+        readonly name: "counts";
+    }];
+}, {
+    readonly name: "globalRewardAssetsOfPosition";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "positionId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "cursor";
+    }, {
+        readonly type: "uint256";
+        readonly name: "limit";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "address[]";
+        readonly name: "assets";
+    }, {
+        readonly type: "uint256";
+        readonly name: "nextCursor";
+    }];
+}, {
+    readonly name: "riskSeriesIdsOfPosition";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "positionId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "cursor";
+    }, {
+        readonly type: "uint256";
+        readonly name: "limit";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "seriesIds";
+    }, {
+        readonly type: "uint256";
+        readonly name: "nextCursor";
+    }];
+}, {
+    readonly name: "morphoMarketIdsOfPosition";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "positionId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "cursor";
+    }, {
+        readonly type: "uint256";
+        readonly name: "limit";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bytes32[]";
+        readonly name: "marketIds";
+    }, {
+        readonly type: "uint256";
+        readonly name: "nextCursor";
+    }];
+}, {
+    readonly name: "createBasket";
+    readonly type: "function";
+    readonly stateMutability: "payable";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "string";
+            readonly name: "name";
+        }, {
+            readonly type: "string";
+            readonly name: "symbol";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "bundleAmounts";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "mintFeeTiers";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "redemptionFeeTiers";
+        }, {
+            readonly type: "uint16";
+            readonly name: "flashFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "originationFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "extensionFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "ltvBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "recoveryPenaltyBps";
+        }, {
+            readonly type: "uint40";
+            readonly name: "loanDuration";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }];
+}, {
+    readonly name: "prepareBasketToken";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "string";
+            readonly name: "name";
+        }, {
+            readonly type: "string";
+            readonly name: "symbol";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "bundleAmounts";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "mintFeeTiers";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "redemptionFeeTiers";
+        }, {
+            readonly type: "uint16";
+            readonly name: "flashFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "originationFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "extensionFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "ltvBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "recoveryPenaltyBps";
+        }, {
+            readonly type: "uint40";
+            readonly name: "loanDuration";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }, {
+        readonly type: "uint256";
+        readonly name: "tokenNonce";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "preparationId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }];
+}, {
+    readonly name: "createBasketPrepared";
+    readonly type: "function";
+    readonly stateMutability: "payable";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "string";
+            readonly name: "name";
+        }, {
+            readonly type: "string";
+            readonly name: "symbol";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "bundleAmounts";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "mintFeeTiers";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "redemptionFeeTiers";
+        }, {
+            readonly type: "uint16";
+            readonly name: "flashFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "originationFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "extensionFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "ltvBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "recoveryPenaltyBps";
+        }, {
+            readonly type: "uint40";
+            readonly name: "loanDuration";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }, {
+        readonly type: "bytes32";
+        readonly name: "preparationId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }];
+}, {
+    readonly name: "createBasketStaged";
+    readonly type: "function";
+    readonly stateMutability: "payable";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "string";
+            readonly name: "name";
+        }, {
+            readonly type: "string";
+            readonly name: "symbol";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "bundleAmounts";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "mintFeeTiers";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "redemptionFeeTiers";
+        }, {
+            readonly type: "uint16";
+            readonly name: "flashFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "originationFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "extensionFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "ltvBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "recoveryPenaltyBps";
+        }, {
+            readonly type: "uint40";
+            readonly name: "loanDuration";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }, {
+        readonly type: "bytes32";
+        readonly name: "preparationId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "poolCount";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }];
+}, {
+    readonly name: "continueBasketLaunch";
+    readonly type: "function";
+    readonly stateMutability: "payable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }, {
+        readonly type: "uint256";
+        readonly name: "poolCount";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly name: "basketLaunchProgress";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "completedPools";
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketShares";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "assetDebits";
+    }];
+}, {
+    readonly name: "preparedBasketContracts";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "preparationId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }, {
+        readonly type: "bool";
+        readonly name: "finalized";
+    }];
+}, {
+    readonly name: "cancelBasketLaunch";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly name: "basketCreationConfigurationHash";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "string";
+            readonly name: "name";
+        }, {
+            readonly type: "string";
+            readonly name: "symbol";
+        }, {
+            readonly type: "address[]";
+            readonly name: "assets";
+        }, {
+            readonly type: "uint256[]";
+            readonly name: "bundleAmounts";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "mintFeeTiers";
+        }, {
+            readonly type: "tuple[]";
+            readonly components: readonly [{
+                readonly type: "uint256";
+                readonly name: "minActionShares";
+            }, {
+                readonly type: "uint256";
+                readonly name: "feeShares";
+            }];
+            readonly name: "redemptionFeeTiers";
+        }, {
+            readonly type: "uint16";
+            readonly name: "flashFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "originationFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "extensionFeeBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "ltvBps";
+        }, {
+            readonly type: "uint16";
+            readonly name: "recoveryPenaltyBps";
+        }, {
+            readonly type: "uint40";
+            readonly name: "loanDuration";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "uint160";
+            readonly name: "sqrtPriceAssetPerBasketX96";
+        }, {
+            readonly type: "uint256";
+            readonly name: "pairedAssetAmount";
+        }, {
+            readonly type: "bool";
+            readonly name: "activateManagedPol";
+        }];
+        readonly name: "pools";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "maxAmountsIn";
+    }, {
+        readonly type: "uint256";
+        readonly name: "launchDeadline";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly name: "BasketLaunchProgress";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "completedPools";
+    }, {
+        readonly type: "uint256";
+        readonly name: "totalPools";
+    }];
+}, {
+    readonly name: "BasketLaunchCancelled";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }];
+}, {
+    readonly name: "PreparedBasketTokenDeployed";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "preparationId";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint256";
+        readonly name: "basketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "token";
+    }];
+}, {
+    readonly name: "isBasketAssetImpaired";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bool";
+    }];
+}, {
+    readonly name: "redeemImpaired";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "shares";
+    }, {
+        readonly type: "address";
+        readonly name: "receiver";
+    }, {
+        readonly type: "uint256[]";
+        readonly name: "minAmountsOut";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "amountsOut";
+    }];
+}, {
+    readonly name: "quoteRedeemImpaired";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "shares";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "amountsOut";
+    }];
+}, {
+    readonly name: "registerMorphoMarket";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "address";
+            readonly name: "loanToken";
+        }, {
+            readonly type: "address";
+            readonly name: "collateralToken";
+        }, {
+            readonly type: "address";
+            readonly name: "oracle";
+        }, {
+            readonly type: "address";
+            readonly name: "irm";
+        }, {
+            readonly type: "uint256";
+            readonly name: "lltv";
+        }];
+        readonly name: "params";
+    }, {
+        readonly type: "uint8";
+        readonly name: "mode";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "marketId";
+    }];
+}, {
+    readonly name: "morphoMarket";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "marketId";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "tuple";
+            readonly components: readonly [{
+                readonly type: "address";
+                readonly name: "loanToken";
+            }, {
+                readonly type: "address";
+                readonly name: "collateralToken";
+            }, {
+                readonly type: "address";
+                readonly name: "oracle";
+            }, {
+                readonly type: "address";
+                readonly name: "irm";
+            }, {
+                readonly type: "uint256";
+                readonly name: "lltv";
+            }];
+            readonly name: "params";
+        }, {
+            readonly type: "uint8";
+            readonly name: "mode";
+        }];
+        readonly name: "config";
+    }];
+}, {
+    readonly name: "MorphoMarketRegistered";
+    readonly type: "event";
+    readonly inputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "marketId";
+        readonly indexed: true;
+    }, {
+        readonly type: "address";
+        readonly name: "collateralToken";
+        readonly indexed: true;
+    }, {
+        readonly type: "uint8";
+        readonly name: "mode";
+    }];
+}, {
+    readonly name: "canonicalPool";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly type: "bytes32";
+            readonly name: "poolId";
+        }, {
+            readonly type: "address";
+            readonly name: "basketToken";
+        }, {
+            readonly type: "address";
+            readonly name: "asset";
+        }, {
+            readonly type: "address";
+            readonly name: "currency0";
+        }, {
+            readonly type: "address";
+            readonly name: "currency1";
+        }, {
+            readonly type: "address";
+            readonly name: "hook";
+        }, {
+            readonly type: "uint24";
+            readonly name: "lpFee";
+        }, {
+            readonly type: "int24";
+            readonly name: "tickSpacing";
+        }, {
+            readonly type: "int24";
+            readonly name: "spotTick";
+        }];
+        readonly name: "pool";
+    }];
+}, {
+    readonly name: "protocolPolActivationFee";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+}, {
     readonly name: "batchClaimLimits";
     readonly type: "function";
     readonly stateMutability: "pure";
@@ -3301,94 +4768,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "amount";
     }];
 }, {
-    readonly name: "createBasket";
-    readonly type: "function";
-    readonly stateMutability: "payable";
-    readonly inputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "string";
-            readonly name: "name";
-        }, {
-            readonly type: "string";
-            readonly name: "symbol";
-        }, {
-            readonly type: "address[]";
-            readonly name: "assets";
-        }, {
-            readonly type: "uint256[]";
-            readonly name: "bundleAmounts";
-        }, {
-            readonly type: "tuple[]";
-            readonly components: readonly [{
-                readonly type: "uint256";
-                readonly name: "minActionShares";
-            }, {
-                readonly type: "uint256";
-                readonly name: "feeShares";
-            }];
-            readonly name: "mintFeeTiers";
-        }, {
-            readonly type: "tuple[]";
-            readonly components: readonly [{
-                readonly type: "uint256";
-                readonly name: "minActionShares";
-            }, {
-                readonly type: "uint256";
-                readonly name: "feeShares";
-            }];
-            readonly name: "redemptionFeeTiers";
-        }, {
-            readonly type: "uint16";
-            readonly name: "flashFeeBps";
-        }, {
-            readonly type: "uint16";
-            readonly name: "originationFeeBps";
-        }, {
-            readonly type: "uint16";
-            readonly name: "extensionFeeBps";
-        }, {
-            readonly type: "uint16";
-            readonly name: "ltvBps";
-        }, {
-            readonly type: "uint16";
-            readonly name: "recoveryPenaltyBps";
-        }, {
-            readonly type: "uint40";
-            readonly name: "loanDuration";
-        }];
-        readonly name: "params";
-    }, {
-        readonly type: "tuple[]";
-        readonly components: readonly [{
-            readonly type: "uint24";
-            readonly name: "lpFee";
-        }, {
-            readonly type: "int24";
-            readonly name: "tickSpacing";
-        }, {
-            readonly type: "uint160";
-            readonly name: "sqrtPriceAssetPerBasketX96";
-        }, {
-            readonly type: "uint256";
-            readonly name: "pairedAssetAmount";
-        }];
-        readonly name: "pools";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "maxAmountsIn";
-    }, {
-        readonly type: "uint256";
-        readonly name: "launchDeadline";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "token";
-    }];
-}, {
     readonly name: "mint";
     readonly type: "function";
     readonly stateMutability: "nonpayable";
@@ -3591,233 +4970,6 @@ export declare const staticsAbi: readonly [{
     readonly outputs: readonly [{
         readonly type: "uint256";
         readonly name: "feeShares";
-    }];
-}, {
-    readonly name: "createAndDepositBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "payable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }];
-}, {
-    readonly name: "depositBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "withdrawBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "createAndMintBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "payable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "maxAmountsIn";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "amountsIn";
-    }];
-}, {
-    readonly name: "mintBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "maxAmountsIn";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "amountsIn";
-    }];
-}, {
-    readonly name: "redeemBasketCollateral";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "minAmountsOut";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "amountsOut";
-    }];
-}, {
-    readonly name: "basketCollateralPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "depositedShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "lockedShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "rewardEligibleAt";
-        }];
-        readonly name: "position";
-    }];
-}, {
-    readonly name: "getBasketRewardAssets";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }];
-}, {
-    readonly name: "getBasketRewards";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "amounts";
-    }];
-}, {
-    readonly name: "claimBasketRewards";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "amounts";
-    }];
-}, {
-    readonly name: "basketRewardState";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "totalEligibleShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "indexRay";
-        }, {
-            readonly type: "uint256";
-            readonly name: "indexedReserve";
-        }, {
-            readonly type: "uint256";
-            readonly name: "crystallizedReserve";
-        }, {
-            readonly type: "uint256";
-            readonly name: "totalClaimable";
-        }];
-        readonly name: "state";
     }];
 }, {
     readonly name: "createAndStake";
@@ -4450,43 +5602,6 @@ export declare const staticsAbi: readonly [{
     }];
     readonly outputs: readonly [];
 }, {
-    readonly name: "registerMorphoMarket";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "address";
-            readonly name: "loanToken";
-        }, {
-            readonly type: "address";
-            readonly name: "collateralToken";
-        }, {
-            readonly type: "address";
-            readonly name: "oracle";
-        }, {
-            readonly type: "address";
-            readonly name: "irm";
-        }, {
-            readonly type: "uint256";
-            readonly name: "lltv";
-        }];
-        readonly name: "params";
-    }, {
-        readonly type: "uint8";
-        readonly name: "kind";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint8";
-        readonly name: "mode";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "marketId";
-    }];
-}, {
     readonly name: "setMorphoMarketMode";
     readonly type: "function";
     readonly stateMutability: "nonpayable";
@@ -4785,47 +5900,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "deployed";
     }];
 }, {
-    readonly name: "morphoMarket";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "marketId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "tuple";
-            readonly components: readonly [{
-                readonly type: "address";
-                readonly name: "loanToken";
-            }, {
-                readonly type: "address";
-                readonly name: "collateralToken";
-            }, {
-                readonly type: "address";
-                readonly name: "oracle";
-            }, {
-                readonly type: "address";
-                readonly name: "irm";
-            }, {
-                readonly type: "uint256";
-                readonly name: "lltv";
-            }];
-            readonly name: "params";
-        }, {
-            readonly type: "uint8";
-            readonly name: "kind";
-        }, {
-            readonly type: "uint8";
-            readonly name: "mode";
-        }, {
-            readonly type: "uint256";
-            readonly name: "basketId";
-        }];
-        readonly name: "config";
-    }];
-}, {
     readonly name: "morphoPositionMarket";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -4855,27 +5929,6 @@ export declare const staticsAbi: readonly [{
             readonly name: "debtActive";
         }];
         readonly name: "position";
-    }];
-}, {
-    readonly name: "morphoMarketIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "bytes32[]";
-        readonly name: "marketIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
     }];
 }, {
     readonly name: "enforceMorphoAccountEmpty";
@@ -4937,27 +5990,6 @@ export declare const staticsAbi: readonly [{
     }, {
         readonly type: "uint16";
         readonly name: "syncBountyBps";
-    }];
-}, {
-    readonly name: "MorphoMarketRegistered";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "marketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "collateralToken";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint8";
-        readonly name: "kind";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint8";
-        readonly name: "mode";
     }];
 }, {
     readonly name: "MorphoMarketModeChanged";
@@ -5286,205 +6318,6 @@ export declare const staticsAbi: readonly [{
     }, {
         readonly type: "uint256";
         readonly name: "tip";
-    }];
-}, {
-    readonly name: "borrow";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "sharesIn";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "principals";
-    }];
-}, {
-    readonly name: "repay";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "extend";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "grossAmountsIn";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "receivedAmounts";
-    }];
-}, {
-    readonly name: "recover";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "quoteBorrow";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "sharesIn";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "feeShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "collateralShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "debtShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "penaltyShares";
-        }, {
-            readonly type: "address[]";
-            readonly name: "assets";
-        }, {
-            readonly type: "uint256[]";
-            readonly name: "principals";
-        }];
-        readonly name: "result";
-    }];
-}, {
-    readonly name: "quoteRecovery";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "recoverableAt";
-        }, {
-            readonly type: "uint256";
-            readonly name: "burnShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "unlockedShares";
-        }, {
-            readonly type: "address[]";
-            readonly name: "assets";
-        }, {
-            readonly type: "uint256[]";
-            readonly name: "callerAmounts";
-        }, {
-            readonly type: "uint256[]";
-            readonly name: "protocolAmounts";
-        }];
-        readonly name: "result";
-    }];
-}, {
-    readonly name: "quoteExtension";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "requiredFees";
-    }];
-}, {
-    readonly name: "loan";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "positionId";
-        }, {
-            readonly type: "uint256";
-            readonly name: "basketId";
-        }, {
-            readonly type: "uint256";
-            readonly name: "collateralShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "feeShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "debtShares";
-        }, {
-            readonly type: "uint256";
-            readonly name: "penaltyShares";
-        }, {
-            readonly type: "uint40";
-            readonly name: "maturity";
-        }, {
-            readonly type: "address[]";
-            readonly name: "assets";
-        }, {
-            readonly type: "uint256[]";
-            readonly name: "principals";
-        }];
-        readonly name: "result";
-    }];
-}, {
-    readonly name: "outstandingPrincipal";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-    }];
-}, {
-    readonly name: "recoveryGracePeriod";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
     }];
 }, {
     readonly name: "flashLoan";
@@ -5819,97 +6652,6 @@ export declare const staticsAbi: readonly [{
     }];
     readonly outputs: readonly [{
         readonly type: "bool";
-    }];
-}, {
-    readonly name: "positionPortfolioCounts";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "basketCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "loanCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "globalRewardAssetCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "riskSeriesCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "morphoMarketCount";
-        }];
-        readonly name: "counts";
-    }];
-}, {
-    readonly name: "basketIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "basketIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "loanIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "loanIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "riskSeriesIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "seriesIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
     }];
 }, {
     readonly name: "quarantineBasket";
@@ -6632,49 +7374,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "installed";
     }];
 }, {
-    readonly name: "canonicalPool";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "bytes32";
-            readonly name: "poolId";
-        }, {
-            readonly type: "address";
-            readonly name: "basketToken";
-        }, {
-            readonly type: "address";
-            readonly name: "asset";
-        }, {
-            readonly type: "address";
-            readonly name: "currency0";
-        }, {
-            readonly type: "address";
-            readonly name: "currency1";
-        }, {
-            readonly type: "address";
-            readonly name: "hook";
-        }, {
-            readonly type: "uint24";
-            readonly name: "lpFee";
-        }, {
-            readonly type: "int24";
-            readonly name: "tickSpacing";
-        }, {
-            readonly type: "int24";
-            readonly name: "spotTick";
-        }];
-        readonly name: "pool";
-    }];
-}, {
     readonly name: "quotePool";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -7237,15 +7936,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "amount";
     }];
 }, {
-    readonly name: "protocolPolActivationFee";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "amount";
-    }];
-}, {
     readonly name: "protocolPolOperator";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -7500,18 +8190,6 @@ export declare const staticsAbi: readonly [{
     readonly outputs: readonly [{
         readonly type: "uint256";
         readonly name: "amount";
-    }];
-}, {
-    readonly name: "canAccrueBasketRewards";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "bool";
-        readonly name: "eligible";
     }];
 }, {
     readonly name: "addRewardRestriction";
@@ -8046,55 +8724,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "unwound";
     }];
 }, {
-    readonly name: "borrowAndProvideLiquidity";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "sharesIn";
-    }, {
-        readonly type: "tuple[]";
-        readonly components: readonly [{
-            readonly type: "address";
-            readonly name: "asset";
-        }, {
-            readonly type: "int24";
-            readonly name: "tickLower";
-        }, {
-            readonly type: "int24";
-            readonly name: "tickUpper";
-        }, {
-            readonly type: "uint256";
-            readonly name: "liquidity";
-        }, {
-            readonly type: "uint256";
-            readonly name: "amount0Max";
-        }, {
-            readonly type: "uint256";
-            readonly name: "amount1Max";
-        }, {
-            readonly type: "uint256";
-            readonly name: "deadline";
-        }];
-        readonly name: "pools";
-    }, {
-        readonly type: "address";
-        readonly name: "lpRecipient";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "v4TokenIds";
-    }];
-}, {
     readonly name: "treasury";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -8434,191 +9063,6 @@ export declare const staticsAbi: readonly [{
         readonly type: "uint256";
         readonly name: "tokenId";
         readonly indexed: true;
-    }];
-}, {
-    readonly name: "BasketCollateralDeposited";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "payer";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }];
-}, {
-    readonly name: "BasketCollateralWithdrawn";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }];
-}, {
-    readonly name: "BasketCollateralRedeemed";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }];
-}, {
-    readonly name: "LoanOriginated";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "operator";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256";
-        readonly name: "sharesIn";
-    }, {
-        readonly type: "uint256";
-        readonly name: "feeShares";
-    }, {
-        readonly type: "uint256";
-        readonly name: "collateralShares";
-    }, {
-        readonly type: "uint256";
-        readonly name: "debtShares";
-    }, {
-        readonly type: "uint256";
-        readonly name: "penaltyShares";
-    }, {
-        readonly type: "uint40";
-        readonly name: "maturity";
-    }];
-}, {
-    readonly name: "LoanRepaid";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "payer";
-        readonly indexed: true;
-    }];
-}, {
-    readonly name: "LoanExtended";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint40";
-        readonly name: "maturity";
-    }];
-}, {
-    readonly name: "LoanExtensionFeePaid";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "requiredFee";
-    }, {
-        readonly type: "uint256";
-        readonly name: "receivedFee";
-    }];
-}, {
-    readonly name: "LoanRecovered";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "caller";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "burnedShares";
-    }, {
-        readonly type: "uint256";
-        readonly name: "unlockedShares";
-    }];
-}, {
-    readonly name: "RecoveryPenaltyDistributed";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "callerAmount";
-    }, {
-        readonly type: "uint256";
-        readonly name: "callerReceived";
-    }, {
-        readonly type: "uint256";
-        readonly name: "protocolAmount";
     }];
 }, {
     readonly name: "BasketFlashLoan";
@@ -9904,148 +10348,6 @@ export declare const staticsAbi: readonly [{
     }, {
         readonly type: "uint256";
         readonly name: "basketTokensBurned";
-    }];
-}, {
-    readonly name: "BorrowedLiquidityPositionMinted";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "v4TokenId";
-    }, {
-        readonly type: "address";
-        readonly name: "recipient";
-    }, {
-        readonly type: "uint256";
-        readonly name: "liquidity";
-    }, {
-        readonly type: "uint256";
-        readonly name: "spent0";
-    }, {
-        readonly type: "uint256";
-        readonly name: "spent1";
-    }, {
-        readonly type: "uint256";
-        readonly name: "refund0";
-    }, {
-        readonly type: "uint256";
-        readonly name: "refund1";
-    }];
-}, {
-    readonly name: "BorrowedLiquidityProvided";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "operator";
-    }, {
-        readonly type: "address";
-        readonly name: "lpRecipient";
-    }, {
-        readonly type: "uint256";
-        readonly name: "sharesIn";
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketSharesMinted";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "v4TokenIds";
-    }];
-}, {
-    readonly name: "BasketRewardAccrued";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "amount";
-    }, {
-        readonly type: "uint256";
-        readonly name: "indexRay";
-    }];
-}, {
-    readonly name: "BasketRewardSettled";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "amount";
-    }];
-}, {
-    readonly name: "BasketRewardClaimed";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256";
-        readonly name: "amount";
-    }];
-}, {
-    readonly name: "BasketRewardDustRouted";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "asset";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "amount";
     }];
 }, {
     readonly name: "setGaugeRewardAssetAllowed";
@@ -13059,27 +13361,6 @@ export declare const staticsAbi: readonly [{
         readonly name: "selection";
     }];
 }, {
-    readonly name: "globalRewardAssetsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
     readonly name: "PositionRoyaltyUpdated";
     readonly type: "event";
     readonly inputs: readonly [{
@@ -13148,140 +13429,6 @@ export declare const staticsFlashAssetBorrowerAbi: readonly [{
     }];
     readonly outputs: readonly [{
         readonly type: "bytes32";
-    }];
-}];
-export declare const staticsPositionPortfolioAbi: readonly [{
-    readonly name: "positionPortfolioCounts";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "uint256";
-            readonly name: "basketCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "loanCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "globalRewardAssetCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "riskSeriesCount";
-        }, {
-            readonly type: "uint256";
-            readonly name: "morphoMarketCount";
-        }];
-        readonly name: "counts";
-    }];
-}, {
-    readonly name: "basketIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "basketIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "loanIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "loanIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "globalRewardAssetsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "address[]";
-        readonly name: "assets";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "riskSeriesIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "seriesIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
-    }];
-}, {
-    readonly name: "morphoMarketIdsOfPosition";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "positionId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "cursor";
-    }, {
-        readonly type: "uint256";
-        readonly name: "limit";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "bytes32[]";
-        readonly name: "marketIds";
-    }, {
-        readonly type: "uint256";
-        readonly name: "nextCursor";
     }];
 }];
 export declare const staticsPositionPortfolioErrorAbi: readonly [{
@@ -16053,15 +16200,69 @@ export declare const staticsTestnetFaucetAbi: readonly [{
 }];
 export type StaticsLiquidityEventName = "StakingPositionCreated" | "Staked" | "Unstaked" | "GlobalFeeAccrued" | "SwapRewardCrystallized" | "SwapRewardFunded" | "RewardClaimed" | "NonSwapStakerShareBpsSet" | "TreasuryFeesDistributed" | "RewardAssetOptedIn" | "RewardStakeScheduled" | "RewardBucketMatured" | "PositionRewardEligibilityActivated" | "RewardAssetOptedOut" | "RewardAssetDustRouted" | "PositionRewardSettled" | "LiquidityIntegrationInstalled" | "CanonicalPoolInitialized" | "ProtocolPoolCreated" | "PoolCreationFeeSet" | "PoolCreationNonceInvalidated" | "DefaultProtocolPoolFeeRateSet" | "ProtocolPoolFeeRateSet" | "ProtocolPoolFeeRateCleared" | "BasketFeeAllocationSet" | "GeneralFeeAllocationSet" | "GeneralPoolDecommissionStarted" | "GeneralPoolDecommissionFinalized" | "ProtocolPoolMaintenanceConfigSet" | "ProtocolPoolRevenueSettled" | "ProtocolPolOperatorSet" | "ProtocolPolActivationFeeSet" | "ProtocolPolActivated" | "ProtocolPolShareSet" | "ProtocolPolInventorySettled" | "ProtocolPolPositionOpened" | "ProtocolPolPositionIncreased" | "ProtocolPolPositionDecreased" | "ProtocolPolFeesCollected" | "ProtocolPolPositionClosed" | "CreatorRevenueAccrued" | "CreatorRevenueClaimed" | "LiquidityManagerReplaced" | "LiquidityManagerInstalled" | "CanonicalPoolSyncedToManager" | "ProtocolPolTreasuryAccrued" | "BasketLiquidityUnwound" | "BorrowedLiquidityPositionMinted" | "BorrowedLiquidityProvided" | "BasketRewardAccrued" | "BasketRewardSettled" | "BasketRewardClaimed" | "BasketRewardDustRouted";
 export type StaticsLiquidityEventArgs<Name extends StaticsLiquidityEventName> = ContractEventArgs<typeof staticsAbi, Name>;
-export type StaticsPositionEventName = "PositionCreated" | "PositionClosed" | "PositionCreationFeeSet" | "PositionCreationFeePaid" | "PositionLegAttached" | "PositionLegDetached" | "PositionStateChanged" | "Transfer" | "BasketCollateralDeposited" | "BasketCollateralWithdrawn" | "BasketCollateralRedeemed" | "BasketRewardSettled" | "BasketRewardClaimed" | "StakingPositionCreated" | "Staked" | "Unstaked" | "RewardAssetOptedIn" | "RewardStakeScheduled" | "PositionRewardEligibilityActivated" | "RewardAssetOptedOut" | "PositionRewardSettled";
 export type StaticsPositionEventArgs<Name extends StaticsPositionEventName> = ContractEventArgs<typeof staticsAbi, Name>;
-export type StaticsLendingEventName = "LoanOriginated" | "LoanRepaid" | "LoanExtended" | "LoanExtensionFeePaid" | "LoanRecovered" | "RecoveryPenaltyDistributed";
 export type StaticsLendingEventArgs<Name extends StaticsLendingEventName> = ContractEventArgs<typeof staticsAbi, Name>;
 export type StaticsHookEventName = "PoolRegistered" | "SwapLegFeeAccrued" | "PendingFeeDistributionReallocated" | "ProtocolPolSettled" | "PoolDecommissioned" | "PoolFeeRateSet" | "DefaultFeeRateSet" | "BasketFeeAllocationSet" | "GeneralFeeAllocationSet";
 export type StaticsHookEventArgs<Name extends StaticsHookEventName> = ContractEventArgs<typeof staticsSwapFeeHookAbi, Name>;
 export type StaticsLiquidityManagerEventName = "UserPositionMinted" | "ManagedPositionMinted" | "ManagedPositionAttached" | "ManagedPositionLiquidityChanged" | "ManagedPositionFeesCollected" | "ManagedPositionBurned" | "ManagedPositionExited" | "UnboundPositionRecovered";
 export type StaticsLiquidityManagerEventArgs<Name extends StaticsLiquidityManagerEventName> = ContractEventArgs<typeof staticsLiquidityManagerAbi, Name>;
 export declare const basketTokenAbi: readonly [{
+    readonly name: "lockedBalanceOf";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "wallet";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}, {
+    readonly name: "spendableBalanceOf";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "wallet";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256";
+    }];
+}, {
+    readonly name: "rewardLedger";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly type: "address";
+    }];
+}, {
+    readonly name: "InsufficientSpendableBalance";
+    readonly type: "error";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "account";
+    }, {
+        readonly type: "uint256";
+        readonly name: "requested";
+    }, {
+        readonly type: "uint256";
+        readonly name: "available";
+    }];
+}, {
+    readonly name: "InvalidCreditLock";
+    readonly type: "error";
+    readonly inputs: readonly [{
+        readonly type: "address";
+        readonly name: "account";
+    }, {
+        readonly type: "uint256";
+        readonly name: "lockedShares";
+    }, {
+        readonly type: "uint256";
+        readonly name: "burnedShares";
+    }];
+}, {
     readonly name: "name";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -17050,169 +17251,6 @@ export declare const staticsPositionErrorAbi: readonly [{
     readonly inputs: readonly [{
         readonly type: "address";
         readonly name: "operator";
-    }];
-}];
-export declare const staticsCollateralErrorAbi: readonly [{
-    readonly name: "BasketNotFound";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }];
-}, {
-    readonly name: "BasketNotActive";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint8";
-        readonly name: "status";
-    }];
-}, {
-    readonly name: "InvalidShares";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "InvalidReceiver";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "InsufficientTransferReceived";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "address";
-        readonly name: "token";
-    }, {
-        readonly type: "uint256";
-        readonly name: "required";
-    }, {
-        readonly type: "uint256";
-        readonly name: "received";
-    }];
-}, {
-    readonly name: "InsufficientPositionShares";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "requested";
-    }, {
-        readonly type: "uint256";
-        readonly name: "available";
-    }];
-}, {
-    readonly name: "PositionSharesLocked";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "requested";
-    }, {
-        readonly type: "uint256";
-        readonly name: "unlocked";
-    }];
-}, {
-    readonly name: "InsufficientLockedShares";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "requested";
-    }, {
-        readonly type: "uint256";
-        readonly name: "locked";
-    }];
-}];
-export declare const staticsLendingErrorAbi: readonly [{
-    readonly name: "BasketNotFound";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }];
-}, {
-    readonly name: "LoanNotFound";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }];
-}, {
-    readonly name: "InvalidReceiver";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "InvalidShares";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "ZeroPrincipal";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "ActionPaused";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "action";
-    }];
-}, {
-    readonly name: "InsufficientVaultBalance";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "address";
-        readonly name: "asset";
-    }, {
-        readonly type: "uint256";
-        readonly name: "required";
-    }, {
-        readonly type: "uint256";
-        readonly name: "available";
-    }];
-}, {
-    readonly name: "LoanExpired";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }, {
-        readonly type: "uint40";
-        readonly name: "maturity";
-    }];
-}, {
-    readonly name: "LoanNotRecoverable";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "loanId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "recoverableAt";
-    }];
-}, {
-    readonly name: "MaturityOverflow";
-    readonly type: "error";
-    readonly inputs: readonly [];
-}, {
-    readonly name: "InsufficientTransferReceived";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "address";
-        readonly name: "asset";
-    }, {
-        readonly type: "uint256";
-        readonly name: "required";
-    }, {
-        readonly type: "uint256";
-        readonly name: "received";
-    }];
-}, {
-    readonly name: "InvalidExtensionInputLength";
-    readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "provided";
-    }, {
-        readonly type: "uint256";
-        readonly name: "required";
     }];
 }];
 export declare const staticsRewardsErrorAbi: readonly [{
@@ -20124,7 +20162,6 @@ export declare function buildClaimAllGenesisRewardsCall(genesisIds: readonly big
 export declare function buildClaimAllGenesisTreasuryRewardsCall(receiver: Address): Hex;
 export declare function buildSetGenesisRewardShareBpsCall(newShareBps: number): Hex;
 export declare function cumulativeGenesisActivationCost(tierCosts: readonly bigint[], currentTier: number, targetTier: number): bigint;
-export declare function buildCreateBasketTransaction(params: CreateBasketParams, pools: readonly PoolLaunchParams[], maxAmountsIn: readonly bigint[], launchDeadline: bigint, creationFee: bigint): PreparedTransaction;
 export declare function buildTestnetFaucetClaimCall(): Hex;
 export declare function buildApproveV4PositionCall(operator: Address, tokenId: bigint): Hex;
 export declare function buildPermit2ApproveCall(token: Address, spender: Address, amount: bigint, expiration: number): Hex;
@@ -20202,14 +20239,7 @@ export declare function buildV4ExactInputSingleSwap(request: V4ExactInputSingleR
 export declare function buildMintV4PositionCall(request: V4MintPositionRequest): Hex;
 export declare function buildMintCall(basketId: bigint, shares: bigint, receiver: Address, maxAmountsIn: readonly bigint[]): Hex;
 export declare function buildRedeemCall(basketId: bigint, shares: bigint, receiver: Address, minAmountsOut: readonly bigint[]): Hex;
-export declare function buildCreateAndDepositBasketCollateralCall(basketId: bigint, shares: bigint, receiver: Address): Hex;
-export declare function buildDepositBasketCollateralCall(positionId: bigint, basketId: bigint, shares: bigint): Hex;
-export declare function buildWithdrawBasketCollateralCall(positionId: bigint, basketId: bigint, shares: bigint, receiver: Address): Hex;
-export declare function buildCreateAndMintBasketCollateralCall(basketId: bigint, shares: bigint, receiver: Address, maxAmountsIn: readonly bigint[]): Hex;
-export declare function buildMintBasketCollateralCall(positionId: bigint, basketId: bigint, shares: bigint, maxAmountsIn: readonly bigint[]): Hex;
-export declare function buildRedeemBasketCollateralCall(positionId: bigint, basketId: bigint, shares: bigint, receiver: Address, minAmountsOut: readonly bigint[]): Hex;
 export declare function buildClaimRewardsCall(positionId: bigint, assets: readonly Address[], receiver: Address, minAmountsOut: readonly bigint[]): Hex;
-export declare function buildClaimBasketRewardsCall(positionId: bigint, basketId: bigint, receiver: Address): Hex;
 export declare function buildCreateAndStakeCall(amount: bigint, receiver: Address, rewardAssets: readonly Address[]): Hex;
 export declare function buildOptInRewardAssetsCall(positionId: bigint, assets: readonly Address[]): Hex;
 export declare function buildOptOutRewardAssetsCall(positionId: bigint, assets: readonly Address[]): Hex;
@@ -20234,10 +20264,6 @@ export declare function buildRecoverMorphoAccountTokenCall(positionId: bigint, t
 export declare function buildMorphoSupplyCall(marketParams: MorphoMarketParams, assets: bigint, shares: bigint, onBehalf: Address): Hex;
 export declare function buildMorphoWithdrawCall(marketParams: MorphoMarketParams, assets: bigint, shares: bigint, onBehalf: Address, receiver: Address): Hex;
 export declare function buildDistributePartnerRevenueCall(recipient: Address, asset: Address): Hex;
-export declare function buildBorrowCall(positionId: bigint, basketId: bigint, sharesIn: bigint, receiver: Address): Hex;
-export declare function buildRepayCall(loanId: bigint): Hex;
-export declare function buildExtendCall(loanId: bigint, grossAmountsIn: readonly bigint[]): Hex;
-export declare function buildRecoverCall(loanId: bigint): Hex;
 export declare function buildFlashLoanCall(basketId: bigint, shares: bigint, receiver: Address, data: Hex): Hex;
 export declare function buildQuoteFlashLoanCall(basketId: bigint, shares: bigint): Hex;
 export declare function buildFlashLoanAssetCall(asset: Address, amount: bigint, receiver: Address, data: Hex): Hex;
@@ -20252,9 +20278,6 @@ export declare function buildReleaseBasketQuarantineCall(basketId: bigint): Hex;
 export declare function buildDecommissionBasketCall(basketId: bigint): Hex;
 export declare const MIN_SQRT_PRICE = 4295128739n;
 export declare const MAX_SQRT_PRICE = 1461446703485210103287273052203988822378723970342n;
-export declare const MAX_STATIC_LP_FEE_PIPS = 999999;
-export declare const MIN_TICK_SPACING = 1;
-export declare const MAX_TICK_SPACING = 32767;
 export declare const MAX_COMBINED_FEE_PIPS = 20000n;
 export declare const CONFIGURABLE_SHARE_BPS = 9500n;
 export declare const CREATOR_SHARE_BPS = 500n;
@@ -20531,7 +20554,6 @@ export declare function buildCloseProtocolPolPositionCall(positionId: bigint, am
 export declare function buildClaimCreatorRevenueCall(poolId: Hex, asset: Address, receiver: Address, minReceived: bigint): Hex;
 export declare function buildReplaceLiquidityManagerCall(newManager: Address): Hex;
 export declare function buildUnwindBasketLiquidityCall(basketId: bigint, asset: Address): Hex;
-export declare function buildBorrowAndProvideLiquidityCall(positionId: bigint, basketId: bigint, sharesIn: bigint, pools: readonly LiquidityParams[], lpRecipient: Address): Hex;
 export declare function buildDollarCoreRecombineCall(seriesId: bigint, staticsDollarAmount: bigint, shareAmount: bigint, minimumCollateralOut: bigint, receiver: Address): Hex;
 export declare function buildReturnRiskSharesCall(seriesId: bigint, shares: bigint): Hex;
 export declare function buildReclaimReturnedRiskSharesCall(seriesId: bigint, receiver: Address): Hex;
@@ -20588,3 +20610,55 @@ export declare function planRedeemUnderlyingRoutes(destinationToken: Address, re
 export declare function buildSetNonSwapStakerShareBpsCall(shareBps: number): Hex;
 export declare function buildNonSwapStakerShareBpsCall(): Hex;
 export declare function decodeNonSwapStakerShareBpsResult(data: Hex): number;
+export * from "../basket-wallet.js";
+export declare function buildCreateBasketTransaction(params: CreateBasketParams, pools: readonly PoolLaunchParams[], maxAmountsIn: readonly bigint[], launchDeadline: bigint, creationFee: bigint, polActivationFee: bigint): PreparedTransaction;
+export declare function readBasketCreationConfigurationHash(client: PublicClient, diamond: Address, terms: BasketLaunchTerms, blockNumber?: bigint): Promise<`0x${string}`>;
+export declare function buildPrepareBasketTokenCall(terms: BasketLaunchTerms, tokenNonce: bigint): Hex;
+export declare function buildCreatePreparedBasketTransaction(terms: BasketLaunchTerms, preparationId: Hex, creationFee: bigint, polActivationFee: bigint): PreparedTransaction;
+export declare function buildCreateStagedBasketTransaction(terms: BasketLaunchTerms, preparationId: Hex, count: number, creationFee: bigint, polActivationFee: bigint): PreparedTransaction;
+export declare function buildContinueBasketLaunchTransaction(terms: BasketLaunchTerms, basketId: bigint, completed: number, count: number, polActivationFee: bigint): PreparedTransaction;
+export declare const MIN_TICK_SPACING = 1;
+export declare const MAX_TICK_SPACING = 32767;
+export declare const MAX_STATIC_LP_FEE_PIPS = 999999;
+export type PoolLaunchParams = {
+    lpFee: number;
+    tickSpacing: number;
+    sqrtPriceAssetPerBasketX96: bigint;
+    pairedAssetAmount: bigint;
+    activateManagedPol: boolean;
+};
+export type BasketLaunchTerms = Readonly<{
+    params: CreateBasketParams;
+    pools: readonly PoolLaunchParams[];
+    maxAmountsIn: readonly bigint[];
+    deadline: bigint;
+}>;
+export type LoanSnapshot = {
+    borrower: Address;
+    basketId: bigint;
+    collateralShares: bigint;
+    feeShares: bigint;
+    debtShares: bigint;
+    penaltyShares: bigint;
+    maturity: bigint;
+    assets: readonly Address[];
+    principals: readonly bigint[];
+};
+export type PositionPortfolioCounts = {
+    globalRewardAssetCount: bigint;
+    riskSeriesCount: bigint;
+    morphoMarketCount: bigint;
+};
+export type MorphoMarketParams = {
+    loanToken: Address;
+    collateralToken: Address;
+    oracle: Address;
+    irm: Address;
+    lltv: bigint;
+};
+export type StaticsMorphoMarket = {
+    params: MorphoMarketParams;
+    mode: number;
+};
+export type StaticsPositionEventName = "PositionCreated" | "PositionClosed" | "PositionCreationFeeSet" | "PositionCreationFeePaid" | "PositionLegAttached" | "PositionLegDetached" | "PositionStateChanged" | "Transfer" | "StakingPositionCreated" | "Staked" | "Unstaked" | "RewardAssetOptedIn" | "RewardStakeScheduled" | "PositionRewardEligibilityActivated" | "RewardAssetOptedOut" | "PositionRewardSettled";
+export type StaticsLendingEventName = "LoanOriginated" | "LoanRepaid" | "LoanExtended" | "LoanExtensionFeePaid" | "LoanImpairedPrincipalWrittenOff" | "LoanRecovered" | "RecoveryPenaltyDistributed";

@@ -2,27 +2,12 @@
 
 import Link from "next/link";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import {
-  encodeFunctionData,
-  formatEther,
-  formatUnits,
-  getAddress,
-  type Address,
-  type Hex,
-} from "viem";
+import { encodeFunctionData, formatUnits, getAddress, type Address, type Hex } from "viem";
 import { usePublicClient, useWalletClient } from "wagmi";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
-import {
-  basketTokenAbi,
-  buildCreateAndMintBasketCollateralCall,
-  buildMintBasketCollateralCall,
-  buildMintCall,
-  buildRedeemBasketCollateralCall,
-  buildRedeemCall,
-  staticsAbi,
-} from "@statics-protocol/sdk";
+import { basketTokenAbi, buildMintCall, buildRedeemCall, staticsAbi } from "@statics-protocol/sdk";
 
 import {
   basketStatusLabel,
@@ -31,22 +16,16 @@ import {
   loadBasketCatalog,
   maximumWithSlippage,
   minimumWithSlippage,
-  validateBasketCollateralSimulation,
   validateBasketSimulation,
   type BasketRecord,
 } from "@/lib/baskets/baskets";
+import { phaseTwoExitAbi } from "@/lib/baskets/phase-two";
 import { AmountPercentageSlider } from "@/components/protocol/PercentageSlider";
 import {
   ProtocolSlippageControl,
   useProtocolSlippage,
 } from "@/components/protocol/ProtocolSlippage";
-import {
-  positionSelection,
-  recommendedMintSelection,
-  selectedPositionId,
-  type BasketConversionAction,
-  type BasketConversionSelection,
-} from "@/lib/baskets/conversion-navigation";
+import type { BasketConversionAction } from "@/lib/baskets/conversion-navigation";
 import { BasketSwapPanel } from "@/components/baskets/BasketSwapPanel";
 import { AddressDisplay } from "@/components/protocol/AddressDisplay";
 import { EmptyState, SurfaceEmptyState, UnconfiguredSurface } from "@/components/common/EmptyState";
@@ -57,8 +36,6 @@ import {
 import { deriveSurfaceState } from "@/lib/surface-state";
 import type { ProtocolActivityKind } from "@/lib/dollar/activity";
 import { verifyDollarDeployment } from "@/lib/dollar/deployment";
-import { loadPositionCatalog, unlockedCollateral } from "@/lib/positions/positions";
-import { MAX_ERC20_ALLOWANCE } from "@/lib/protocol/approvals";
 import { executeProtocolTransaction } from "@/lib/protocol/transactions";
 import { protocolQueryKeys } from "@/lib/protocol/query-keys";
 import { useWalletState } from "@/providers/wallet-context";
@@ -91,22 +68,16 @@ function feeTierLabel(
 export function BasketDetailPage({
   basketId,
   initialAction = "mint",
-  initialPositionId = null,
 }: {
   basketId: bigint;
   initialAction?: BasketConversionAction;
-  initialPositionId?: bigint | null;
 }) {
   const t = useTranslations("baskets");
   const wallet = useWalletState();
   if (wallet.status === "unconfigured") return <UnconfiguredSurface subject={t("singular")} />;
   return (
     <ProtocolActionScope>
-      <BasketDetailRuntime
-        basketId={basketId}
-        initialAction={initialAction}
-        initialPositionId={initialPositionId}
-      />
+      <BasketDetailRuntime basketId={basketId} initialAction={initialAction} />
     </ProtocolActionScope>
   );
 }
@@ -114,11 +85,9 @@ export function BasketDetailPage({
 function BasketDetailRuntime({
   basketId,
   initialAction,
-  initialPositionId,
 }: {
   basketId: bigint;
   initialAction: BasketConversionAction;
-  initialPositionId: bigint | null;
 }) {
   const locale = useAppLocale();
   const t = useTranslations("baskets");
@@ -131,10 +100,8 @@ function BasketDetailRuntime({
   const wallet =
     walletState.status === "ready" && walletState.address ? getAddress(walletState.address) : null;
   const [mode, setMode] = useState<"mint" | "redeem" | "swap">(initialAction);
-  const [selectionOverride, setSelectionOverride] = useState<BasketConversionSelection | null>(
-    null
-  );
   const [amountInput, setAmountInput] = useState("");
+  const [acknowledgedImpairedQuote, setAcknowledgedImpairedQuote] = useState("");
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   let amount = 0n;
@@ -144,28 +111,6 @@ function BasketDetailRuntime({
     amount = 0n;
   }
   const slippageBps = slippagePercentToBps(protocolSlippage);
-
-  const positions = useQuery({
-    queryKey: protocolQueryKeys.positionCatalog(
-      deploymentState.status === "configured"
-        ? deploymentState.deployment.protocolCommit
-        : undefined,
-      wallet
-    ),
-    enabled:
-      protocol.available &&
-      deploymentState.status === "configured" &&
-      Boolean(publicClient) &&
-      Boolean(wallet) &&
-      walletState.status === "ready" &&
-      walletState.isTargetChain,
-    queryFn: () => {
-      if (!publicClient || !wallet || deploymentState.status !== "configured") {
-        throw new Error("No verified Statics deployment is configured.");
-      }
-      return loadPositionCatalog(publicClient, deploymentState.deployment, wallet);
-    },
-  });
 
   const catalog = useQuery({
     queryKey: protocolQueryKeys.basketCatalog(
@@ -184,42 +129,28 @@ function BasketDetailRuntime({
     },
   });
   const basket = catalog.data?.baskets.find((candidate) => candidate.basketId === basketId);
-  const ownedPositions = positions.data?.positions ?? [];
-  const redeemablePositions = ownedPositions.filter((position) =>
-    position.collateral.some(
-      (collateral) => collateral.basket.basketId === basketId && unlockedCollateral(collateral) > 0n
-    )
-  );
-  const initialSelection = initialPositionId === null ? null : positionSelection(initialPositionId);
-  const availableSelections: readonly BasketConversionSelection[] =
-    mode === "mint"
-      ? [
-          "wallet",
-          "new-position",
-          ...ownedPositions.map(({ positionId }) => positionSelection(positionId)),
-        ]
-      : ["wallet", ...redeemablePositions.map(({ positionId }) => positionSelection(positionId))];
-  const requestedSelection = selectionOverride ?? initialSelection;
-  const conversionSelection =
-    requestedSelection && availableSelections.includes(requestedSelection)
-      ? requestedSelection
-      : mode === "mint"
-        ? recommendedMintSelection(ownedPositions)
-        : "wallet";
-  const conversionPositionId = selectedPositionId(conversionSelection);
-  const conversionPosition =
-    conversionPositionId === null
-      ? null
-      : (ownedPositions.find(({ positionId }) => positionId === conversionPositionId) ?? null);
-  const conversionCollateral =
-    conversionPosition?.collateral.find((collateral) => collateral.basket.basketId === basketId) ??
-    null;
-  const sourceBalance =
-    mode === "redeem" && conversionCollateral
-      ? unlockedCollateral(conversionCollateral)
-      : (basket?.walletBalance ?? 0n);
+  const sourceBalance = basket?.spendableBalance ?? 0n;
+  const impairedLegs =
+    mode === "redeem" ? basket?.constituents.map((asset) => asset.impaired) : undefined;
+  const impairmentKey = impairedLegs?.map(Number).join("") ?? "";
+  const impaired = impairedLegs?.some(Boolean) ?? false;
+  const disclosureKey = [
+    deploymentState.deployment.protocolCommit,
+    wallet,
+    basketId,
+    amount,
+    impairmentKey,
+  ].join(":");
   const quote = useQuery({
-    queryKey: ["basket-quote", basketId.toString(), mode, amount.toString()],
+    queryKey: [
+      "basket-quote",
+      deploymentState.deployment.protocolCommit,
+      deploymentState.deployment.chainId,
+      basketId.toString(),
+      mode,
+      amount.toString(),
+      impairmentKey,
+    ],
     enabled:
       protocol.available &&
       Boolean(publicClient) &&
@@ -233,18 +164,30 @@ function BasketDetailRuntime({
         throw new Error("No verified Statics deployment is configured.");
       }
       if (mode === "swap") throw new Error("Canonical swaps use the Robinhood v4 quoter.");
-      const functionName = mode === "mint" ? "quoteMint" : "quoteRedeem";
-      const amounts = await publicClient.readContract({
-        address: deploymentState.deployment.contracts.diamond,
-        abi: staticsAbi,
-        functionName,
-        args: [basketId, amount],
-      });
-      return { mode, amount, amounts };
+      const address = deploymentState.deployment.contracts.diamond;
+      const args = [basketId, amount] as const;
+      const amounts = impaired
+        ? await publicClient.readContract({
+            address,
+            abi: phaseTwoExitAbi,
+            functionName: "quoteRedeemImpaired",
+            args,
+          })
+        : await publicClient.readContract({
+            address,
+            abi: staticsAbi,
+            functionName: mode === "mint" ? "quoteMint" : "quoteRedeem",
+            args,
+          });
+      return { mode, amount, amounts, impairmentKey };
     },
   });
   const currentQuote =
-    quote.data?.mode === mode && quote.data.amount === amount ? quote.data : undefined;
+    quote.data?.mode === mode &&
+    quote.data.amount === amount &&
+    quote.data.impairmentKey === impairmentKey
+      ? quote.data
+      : undefined;
   const quoteState =
     amount <= 0n
       ? "idle"
@@ -253,7 +196,7 @@ function BasketDetailRuntime({
         : quote.isFetching || quote.isPlaceholderData || !currentQuote
           ? "refreshing"
           : "ready";
-  const baseAvailability =
+  const availability =
     basket && mode !== "swap"
       ? deriveBasketActionAvailability({
           mode,
@@ -261,31 +204,18 @@ function BasketDetailRuntime({
           status: basket.status,
           quoteState,
           slippageBps,
-          walletBalance: sourceBalance,
+          walletBalance: basket.walletBalance,
+          spendableBalance: sourceBalance,
           constituents: basket.constituents,
           quoteAmounts: currentQuote?.amounts ?? null,
+          impairedLegs,
         })
       : null;
-  const availability =
-    baseAvailability &&
-    mode === "redeem" &&
-    conversionCollateral &&
-    positions.data &&
-    positions.data.currentBlock < conversionCollateral.withdrawableAfterBlock
-      ? {
-          kind: "blocked" as const,
-          label: "Redeem unavailable",
-          reason: "Basket collateral becomes redeemable in the next block.",
-          executable: false,
-        }
-      : baseAvailability;
-
   const recordAndSend = async ({
     kind,
     label,
     to,
     data,
-    value = 0n,
     activityAmount,
     validate,
   }: {
@@ -293,7 +223,6 @@ function BasketDetailRuntime({
     label: string;
     to: Address;
     data: Hex;
-    value?: bigint;
     activityAmount?: string;
     validate?: (result: Hex | undefined) => void;
   }) => {
@@ -309,9 +238,17 @@ function BasketDetailRuntime({
       amount: activityAmount ?? `${amountInput || "0"} ${basket?.symbol || "BasketToken"}`,
       to,
       data,
-      value,
       sendTransaction: walletState.sendEvmTransaction,
       describeError: describeBasketError,
+      presentation:
+        kind === "approve-basket-asset" && activityAmount
+          ? {
+              action: label,
+              description: `Approve ${activityAmount} for the reviewed mint.`,
+              buttonText: "Approve reviewed amount",
+              contractName: "Token approval",
+            }
+          : undefined,
       validateSimulation: validate,
     });
   };
@@ -326,6 +263,9 @@ function BasketDetailRuntime({
       if (!availability.executable || !currentQuote || slippageBps === null) {
         throw new Error(availability.reason || "Wait for a fresh basket quote.");
       }
+      if (impaired && acknowledgedImpairedQuote !== disclosureKey) {
+        throw new Error("Confirm that redemption forfeits the impaired backing.");
+      }
       if (mode === "mint") {
         for (let index = 0; index < basket.constituents.length; index += 1) {
           const constituent = basket.constituents[index];
@@ -337,136 +277,90 @@ function BasketDetailRuntime({
           if (constituent.allowance >= required) continue;
           await recordAndSend({
             kind: "approve-basket-asset",
-            label: `Approve unlimited ${constituent.token.symbol}`,
+            label: `Approve ${constituent.token.symbol}`,
             to: constituent.token.address,
             data: encodeFunctionData({
               abi: basketTokenAbi,
               functionName: "approve",
-              args: [deploymentState.deployment.contracts.diamond, MAX_ERC20_ALLOWANCE],
+              args: [deploymentState.deployment.contracts.diamond, required],
             }),
-            activityAmount: `Unlimited ${constituent.token.symbol}`,
+            activityAmount: `${formatUnits(required, constituent.token.decimals)} ${constituent.token.symbol}`,
           });
         }
       }
       const refreshed = await quote.refetch();
       if (
+        refreshed.error ||
         !refreshed.data ||
         refreshed.data.mode !== mode ||
         refreshed.data.amount !== amount ||
+        refreshed.data.impairmentKey !== impairmentKey ||
         refreshed.data.amounts.length !== basket.constituents.length
       ) {
         throw new Error("The basket quote could not be refreshed for the current input.");
       }
       const bounds =
         mode === "mint"
-          ? refreshed.data.amounts.map((value) => maximumWithSlippage(value, slippageBps))
-          : refreshed.data.amounts.map((value) => minimumWithSlippage(value, slippageBps));
-      if (mode === "mint") {
-        const refreshedCatalog = await catalog.refetch();
-        const currentBasket = refreshedCatalog.data?.baskets.find(
-          (candidate) => candidate.basketId === basketId
-        );
-        if (
-          !currentBasket ||
-          currentBasket.constituents.some(
-            (constituent, index) =>
-              constituent.walletBalance < (bounds[index] ?? 0n) ||
-              constituent.allowance < (bounds[index] ?? 0n)
-          )
-        ) {
-          throw new Error("The fresh quote requires another underlying approval.");
-        }
+          ? currentQuote.amounts.map((value) => maximumWithSlippage(value, slippageBps))
+          : currentQuote.amounts.map((value) => minimumWithSlippage(value, slippageBps));
+      const outsideReview = refreshed.data.amounts.some((value, index) =>
+        mode === "mint" ? value > bounds[index] : value < bounds[index]
+      );
+      if (outsideReview)
+        throw new Error("The quote moved beyond your reviewed bounds. Review the new quote.");
+      const refreshedCatalog = await catalog.refetch();
+      const currentBasket = refreshedCatalog.data?.baskets.find(
+        (candidate) => candidate.basketId === basketId
+      );
+      if (
+        refreshedCatalog.error ||
+        !currentBasket ||
+        currentBasket.token.address !== basket.token.address
+      )
+        throw new Error("The current basket is unavailable.");
+      if (
+        mode === "mint" &&
+        currentBasket.constituents.some(
+          (constituent, index) =>
+            constituent.walletBalance < bounds[index] || constituent.allowance < bounds[index]
+        )
+      )
+        throw new Error("The fresh quote requires another underlying approval.");
+      if (
+        mode === "redeem" &&
+        currentBasket.constituents.map((asset) => Number(asset.impaired)).join("") !== impairmentKey
+      ) {
+        throw new Error("Basket impairment changed. Review a new redemption quote.");
       }
-      // A minted basket held in the wallet earns nothing: rewards accrue
-      // against a PositionNFT. So the default mints straight into one --
-      // creating the position in the same call when there is not one yet --
-      // and only an explicit opt-out leaves the shares in the wallet.
-      const refreshedPositions = await positions.refetch();
-      const targetPositionId = selectedPositionId(conversionSelection);
-      const targetPosition =
-        targetPositionId === null
-          ? null
-          : (refreshedPositions.data?.positions.find(
-              (position) => position.positionId === targetPositionId
-            ) ?? null);
-      if (targetPositionId !== null && !targetPosition) {
-        throw new Error("The selected position is no longer owned by this wallet.");
+      if (mode === "redeem" && currentBasket.spendableBalance < amount) {
+        throw new Error("The wallet does not have enough spendable BasketTokens.");
       }
-      const collateralFunction =
+
+      const data =
         mode === "mint"
-          ? conversionSelection === "new-position"
-            ? ("createAndMintBasketCollateral" as const)
-            : targetPosition
-              ? ("mintBasketCollateral" as const)
-              : null
-          : targetPosition
-            ? ("redeemBasketCollateral" as const)
-            : null;
-
-      let data: Hex;
-      if (mode === "redeem" && targetPosition) {
-        const freshCollateral = targetPosition.collateral.find(
-          (collateral) => collateral.basket.basketId === basketId
-        );
-        if (!freshCollateral || unlockedCollateral(freshCollateral) < amount) {
-          throw new Error("The selected position does not have enough unlocked BasketToken.");
-        }
-        if (
-          refreshedPositions.data &&
-          refreshedPositions.data.currentBlock < freshCollateral.withdrawableAfterBlock
-        ) {
-          throw new Error("Basket collateral becomes redeemable in the next block.");
-        }
-        data = buildRedeemBasketCollateralCall(
-          targetPosition.positionId,
-          basketId,
-          amount,
-          wallet,
-          bounds
-        );
-      } else if (mode === "redeem") {
-        data = buildRedeemCall(basketId, amount, wallet, bounds);
-      } else if (collateralFunction === "mintBasketCollateral") {
-        data = buildMintBasketCollateralCall(targetPosition!.positionId, basketId, amount, bounds);
-      } else if (collateralFunction === "createAndMintBasketCollateral") {
-        data = buildCreateAndMintBasketCollateralCall(basketId, amount, wallet, bounds);
-      } else {
-        data = buildMintCall(basketId, amount, wallet, bounds);
-      }
-
+          ? buildMintCall(basketId, amount, wallet, bounds)
+          : impaired
+            ? encodeFunctionData({
+                abi: phaseTwoExitAbi,
+                functionName: "redeemImpaired",
+                args: [basketId, amount, wallet, bounds],
+              })
+            : buildRedeemCall(basketId, amount, wallet, bounds);
       await recordAndSend({
         kind: mode === "mint" ? "mint-basket" : "redeem-basket",
-        label:
-          mode === "redeem"
-            ? collateralFunction === "redeemBasketCollateral"
-              ? `Redeem ${basket.symbol} from position`
-              : `Redeem ${basket.symbol}`
-            : collateralFunction
-              ? `Mint and deposit ${basket.symbol}`
-              : `Mint ${basket.symbol}`,
+        label: mode === "mint" ? `Mint ${basket.symbol}` : `Redeem ${basket.symbol}`,
         to: deploymentState.deployment.contracts.diamond,
         data,
-        value:
-          collateralFunction === "createAndMintBasketCollateral"
-            ? (refreshedPositions.data?.positionCreationFee ?? 0n)
-            : 0n,
-        activityAmount:
-          collateralFunction === "createAndMintBasketCollateral"
-            ? `${amountInput || "0"} ${basket.symbol} + ${formatEther(
-                refreshedPositions.data?.positionCreationFee ?? 0n
-              )} ETH account fee`
-            : undefined,
         validate: (result) =>
-          void (collateralFunction
-            ? validateBasketCollateralSimulation(
-                collateralFunction,
-                result,
-                basket.constituents.length
-              )
-            : validateBasketSimulation(mode, result, basket.constituents.length)),
+          void validateBasketSimulation(
+            impaired ? "redeemImpaired" : mode,
+            result,
+            basket.constituents.length,
+            impairedLegs
+          ),
       });
       setAmountInput("");
-      await Promise.all([catalog.refetch(), positions.refetch(), quote.refetch()]);
+      await Promise.all([catalog.refetch(), quote.refetch()]);
     } catch (error) {
       setActionError(describeBasketError(error));
     } finally {
@@ -652,49 +546,11 @@ function BasketDetailRuntime({
                 )}
               </label>
               <ProtocolSlippageControl />
-              <label className="basket-field">
-                <span>{mode === "mint" ? t("receiveIn") : t("redeemFrom")}</span>
-                <select
-                  value={conversionSelection}
-                  onChange={(event) => {
-                    setSelectionOverride(event.target.value as BasketConversionSelection);
-                    setActionError(null);
-                  }}
-                  disabled={pending || positions.isPending}
-                >
-                  <option value="wallet">
-                    {t("wallet")}
-                    {mode === "mint" ? ` · ${t("walletNoRewards")}` : ""}
-                  </option>
-                  {mode === "mint" && <option value="new-position">{t("newPosition")}</option>}
-                  {(mode === "mint" ? ownedPositions : redeemablePositions).map((position) => (
-                    <option
-                      key={position.positionId.toString()}
-                      value={positionSelection(position.positionId)}
-                    >
-                      {t("positionNumber", { id: position.positionId.toString() })}
-                    </option>
-                  ))}
-                </select>
-                <small>
-                  {mode === "mint"
-                    ? conversionSelection === "wallet"
-                      ? t("walletMintHelp", { symbol: basket.symbol })
-                      : conversionSelection === "new-position"
-                        ? t("newPositionHelp", {
-                            fee: formatEther(positions.data?.positionCreationFee ?? 0n),
-                          })
-                        : t("existingPositionHelp", {
-                            id: conversionPositionId?.toString() ?? "",
-                          })
-                    : conversionPositionId === null
-                      ? t("walletBurnHelp", { symbol: basket.symbol })
-                      : t("positionBurnHelp", {
-                          symbol: basket.symbol,
-                          id: conversionPositionId.toString(),
-                        })}
-                </small>
-              </label>
+              {mode === "redeem" && (
+                <p>
+                  {t("wallet")} · {displayAmount(sourceBalance)} {basket.symbol} spendable
+                </p>
+              )}
               <div className="basket-quote">
                 <span>{quoteLabel}</span>
                 {quoteAmounts ? (
@@ -716,6 +572,18 @@ function BasketDetailRuntime({
                 )}
                 <small>{mode === "mint" ? t("mintProtection") : t("redeemProtection")}</small>
               </div>
+              {wallet && impaired && currentQuote && (
+                <label className="dollar-warning">
+                  <input
+                    type="checkbox"
+                    checked={acknowledgedImpairedQuote === disclosureKey}
+                    onChange={(event) =>
+                      setAcknowledgedImpairedQuote(event.target.checked ? disclosureKey : "")
+                    }
+                  />
+                  {t("acknowledgeImpairedExit")}
+                </label>
+              )}
               {availability?.reason && (
                 <p className="dollar-action-reason">{availability.reason}</p>
               )}
@@ -733,7 +601,8 @@ function BasketDetailRuntime({
                   primaryAction === null ||
                   (walletState.status === "ready" &&
                     walletState.isTargetChain &&
-                    !availability?.executable)
+                    (!availability?.executable ||
+                      (impaired && acknowledgedImpairedQuote !== disclosureKey)))
                 }
               >
                 {pending ? t("waiting") : primaryLabel}

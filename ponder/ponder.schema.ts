@@ -6,13 +6,16 @@ export const activeLoan = onchainTable(
     key: table.text().primaryKey(),
     deploymentId: table.text().notNull(),
     id: table.bigint().notNull(),
-    positionId: table.bigint().notNull(),
+    borrower: table.hex().notNull(),
     basketId: table.bigint().notNull(),
     maturity: table.bigint().notNull(),
     recoverableAt: table.bigint().notNull(),
     updatedAtBlock: table.bigint().notNull(),
   }),
-  (table) => ({ recoverable: index().on(table.deploymentId, table.recoverableAt, table.id) })
+  (table) => ({
+    borrower: index().on(table.deploymentId, table.borrower, table.id),
+    recoverable: index().on(table.deploymentId, table.recoverableAt, table.id),
+  })
 );
 
 export const activeGenesisCredit = onchainTable(
@@ -590,4 +593,23 @@ export const dexState = onchainTable("dex_state", (t) => ({
   blockHash: t.hex().notNull(),
   blockNumber: t.bigint().notNull(),
   timestamp: t.bigint().notNull(),
+}));
+
+export const activatedBasket = onchainTable("activated_basket", (table) => ({
+  key: table.text().primaryKey(),
+  deploymentId: table.text().notNull(),
+  basketId: table.bigint().notNull(),
+  token: table.hex().notNull(),
+  creator: table.hex().notNull(),
+  block: table.bigint().notNull(),
+}));
+
+export const basketConversionMarket = onchainTable("basket_conversion_market", (table) => ({
+  key: table.text().primaryKey(),
+  deploymentId: table.text().notNull(),
+  poolId: table.hex().notNull(),
+  basketId: table.bigint().notNull(),
+  quote: table.hex().notNull(),
+  createdAtBlock: table.bigint().notNull(),
+  retiredAtBlock: table.bigint(),
 }));

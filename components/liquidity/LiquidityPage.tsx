@@ -1254,9 +1254,9 @@ function LiquidityRuntime() {
                     <dd>
                       {Number(item.hookFees.lockedLiquidityShareBps) / 100}% locked liquidity ·{" "}
                       {Number(item.hookFees.liquidityProviderShareBps) / 100}% LPs ·{" "}
-                      {Number(item.hookFees.basketStakerShareBps) / 100}% Basket stakers ·{" "}
-                      {Number(item.hookFees.staticsStakerShareBps) / 100}% STATICS stakers ·{" "}
-                      {Number(item.hookFees.stonkBrokersShareBps) / 100}% StonkBrokers ·{" "}
+                      {Number(item.hookFees.basketStakerShareBps) / 100}% eligible BasketToken
+                      holders · {Number(item.hookFees.staticsStakerShareBps) / 100}% STATICS stakers
+                      · {Number(item.hookFees.stonkBrokersShareBps) / 100}% StonkBrokers ·{" "}
                       {Number(item.hookFees.indexCreatorShareBps) / 100}% creator ·{" "}
                       {Number(item.hookFees.treasuryShareBps) / 100}% treasury
                     </dd>

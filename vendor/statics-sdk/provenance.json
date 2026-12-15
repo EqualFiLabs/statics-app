@@ -32,14 +32,14 @@
     "package.json": "047657d558934ac444d1d1d5b6e816593b9200cddb62e64703462033b54cb66e"
   },
   "checksums": {
-    "dist/index.js": "6e1ecf95b7565bf0cd9f37454aaabc52a4388a271681c9bd8025ff1006b163f0",
-    "dist/index.d.ts": "e6c5369c11ea8d9073f112a760facac8905ad6938216b3164d41f77660f337d8",
+    "dist/index.js": "7d5c0dd9609eb33d479a7b8303731ed2a5a308f0a674abfab1646ad9e3f4eee7",
+    "dist/index.d.ts": "18b72c00aa4880ad168bcf00c72c196e46ab36cb8a15b54bd3a8889bf488b5ba",
     "dist/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/genesis-credit.d.ts": "ffef22c37b79e975da48093ce8e572db6bcdd5d8f0b34617f4fbc6cfbd60a779",
     "dist/generated/robinhoodChain.js": "69b5dbcb88d4f77e435c2ceaa7176ab51b727065dc12eb44200748922b48afec",
     "dist/generated/robinhoodChain.d.ts": "f6a12b08c2b8cd85c769583f8ffcc632719c75d638803c17a83f51bcc2984337",
-    "dist/phase-one/index.js": "8f026e32c06000382d7828602dff6ee964b0909fb0ab8e97073236ce12750122",
-    "dist/phase-one/index.d.ts": "8cb7ea715828a603852acbf631120ea1e9aa02b06c0b6d7709db03126e1175f2",
+    "dist/phase-one/index.js": "0ebdad643a3c7d5ffbed82943ec05bc5fe2876eaa1b4915a121af36c536e8b5e",
+    "dist/phase-one/index.d.ts": "27d09726e728142828b7b69aa360047dcd3b3d252a4ad8d991a10b1b4eb1a36f",
     "dist/phase-one/gauge-incentives.js": "d19b73ed0a39cd0cfbd10139494b93edd37262b169fec1e6aea4b98ccb7fe22e",
     "dist/phase-one/gauge-incentives.d.ts": "674a6053dabc8d9cbfb4a21057510c6a135309199ea0a5d81c7c06c7ab488059",
     "dist/phase-one/market-tape.js": "96a4049d36914fa16ed19e421493085d36eaef562c73e6afe5911c09c0c73d27",
@@ -57,7 +57,11 @@
     "dist/phase-one/genesis-credit.d.ts": "ffef22c37b79e975da48093ce8e572db6bcdd5d8f0b34617f4fbc6cfbd60a779",
     "dist/phase-one/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/phase-one/position-market.d.ts": "ab065ee9363338f6c41a6bb13b703dc963e216e63d899e42f93bc5addecb1008",
-    "dist/phase-one/position-market.js": "617404121aeb2abd7ebda24436dc033788dc9643819376d5060fd3ed5d40f706"
+    "dist/phase-one/position-market.js": "617404121aeb2abd7ebda24436dc033788dc9643819376d5060fd3ed5d40f706",
+    "dist/basket-conversion.js": "9f505ec9848dea18efde87a54ca9665fe1ac5c5095f70d752666bff3d5934089",
+    "dist/basket-conversion.d.ts": "e221c5574f529a021a42644ba3eec7d9210e4983825407650b88dcde917bad79",
+    "dist/basket-wallet.js": "98b16664e6a3b38019070d0cddce97983ffdea60585ec7355f7a3935685aa678",
+    "dist/basket-wallet.d.ts": "268ad556cfa2378431f1df39a731c9f5396cce8bfdd0255a79aed563830dadf1"
   },
   "batchRewardsSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
@@ -89,5 +93,24 @@
     "package.json": "98fa4239fadcf6659053e995f0d80c0e76588c9734297e85cea6cf634dee56e6"
   },
   "positionStatementLegacyArtifactsCommit": "96b52bc0076119b54522e071be217c4614fea506",
-  "positionStatementProtocolCommit": "df750c3f9517878b0c60d6dce0146a039bf25844"
+  "positionStatementProtocolCommit": "df750c3f9517878b0c60d6dce0146a039bf25844",
+  "basketConversionSource": {
+    "repository": "https://github.com/EqualFiLabs/statics-sdk",
+    "path": ".",
+    "commit": "cbc5e42a137b985c26f7fe1c45ee2bd708847f9c"
+  },
+  "basketConversionSourceChecksums": {
+    "src/basket-conversion.ts": "1b1835503df3f4d9349f144513c66b4805d65a9ea2bb79fcc4d95ad1cb552087"
+  },
+  "basketWalletSource": {
+    "repository": "https://github.com/EqualFiLabs/statics-sdk",
+    "path": ".",
+    "commit": "701805b537bec99656e8a0b22eb9d8d190c5698f"
+  },
+  "basketWalletSourceChecksums": {
+    "package.json": "476bfd73a42096fcbf154315d2f001d5ef591896f85c831cca7716cd0ed686f3",
+    "src/index.ts": "01bfb7f35137a2f639c86070b3d8d0dda74c9ff801b6af2f84cf569e30e2ac84",
+    "src/basket-wallet.ts": "61fff0453f3dec5482fe0d2d40d70863d3c3dc17ae345c2a0bbb59585fe1520c",
+    "src/basket-conversion.ts": "1b1835503df3f4d9349f144513c66b4805d65a9ea2bb79fcc4d95ad1cb552087"
+  }
 }

@@ -4,12 +4,13 @@ import { getAddress, parseAbi, zeroAddress, zeroHash } from "viem";
 import {
   genesisActivationRegistryAbi,
   genesisLaunchDistributorAbi,
-  staticsAbi as legacyStaticsAbi,
+  staticsAbi,
   staticsFeeReceiverAbi,
   staticsGenesisAbi,
   v4PositionManagerReadAbi,
 } from "@statics-protocol/sdk";
 
+import { staticsWalletCreditAbi } from "@statics-protocol/sdk/basket-wallet";
 import { staticsGenesisCreditAbi } from "@statics-protocol/sdk/genesis-credit";
 import {
   staticsAbi as phaseOneStaticsAbi,
@@ -56,6 +57,10 @@ const poolManagerEventsAbi = parseAbi([
   "event Initialize(bytes32 indexed id,address indexed currency0,address indexed currency1,uint24 fee,int24 tickSpacing,address hooks,uint160 sqrtPriceX96,int24 tick)",
   "event ModifyLiquidity(bytes32 indexed id,address indexed sender,int24 tickLower,int24 tickUpper,int256 liquidityDelta,bytes32 salt)",
   "event Swap(bytes32 indexed id,address indexed sender,int128 amount0,int128 amount1,uint160 sqrtPriceX96,uint128 liquidity,int24 tick,uint24 fee)",
+]);
+const basketConversionEventsAbi = parseAbi([
+  "event BasketConversionMarketCreated(bytes32 indexed poolId,uint256 indexed basketId,address indexed quote)",
+  "event BasketConversionMarketDecommissioned(bytes32 indexed poolId)",
 ]);
 const phaseOnePolicyEventsAbi = parseAbi([
   "event ProtocolPoolQuarantineSet(bytes32 indexed poolId,address indexed caller,bool quarantined)",
@@ -105,7 +110,19 @@ export default createConfig({
   contracts: activeContracts({
     Statics: {
       chain: "active",
-      abi: legacyStaticsAbi,
+      abi: uniqueAbi([
+        ...staticsAbi.filter(
+          (item) =>
+            item.type === "event" &&
+            (item.name === "BasketLaunched" ||
+              item.name === "GenesisActivated" ||
+              item.name === "GenesisLinked" ||
+              item.name === "GenesisUnlinked" ||
+              item.name === "GenesisActivationReset")
+        ),
+        ...staticsWalletCreditAbi,
+        ...basketConversionEventsAbi,
+      ]),
       address: staticsAddress ?? zeroAddress,
       startBlock: optionalStartBlock("PONDER_STATICS_START_BLOCK", deploymentStartBlock),
     },

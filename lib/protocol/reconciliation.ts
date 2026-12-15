@@ -240,7 +240,7 @@ export function protocolQueryScopes(kind: ProtocolActivityKind): readonly Protoc
     return ["position", "loan", "liquidity", "reward", "wallet"];
   }
   if (kind.includes("loan") || kind === "borrow-liquidity") {
-    return ["loan", "position", "basket", "liquidity", "wallet"];
+    return ["loan", "basket", "liquidity", "reward", "wallet"];
   }
   if (kind.includes("lp-")) return ["liquidity", "position", "basket", "wallet"];
   if (kind.includes("reward") || kind === "stake-position" || kind === "unstake-position") {

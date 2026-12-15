@@ -5,9 +5,7 @@ import {
   canClosePosition,
   claimablePositionRewards,
   describePositionError,
-  unlockedCollateral,
   validateCustomRewardAsset,
-  type PositionCollateral,
 } from "@/lib/positions/positions";
 
 const rewardAsset = "0x0000000000000000000000000000000000000011" as Address;
@@ -83,12 +81,7 @@ describe("position action guards", () => {
     );
   });
 
-  it("computes unlocked collateral and follows authoritative closability", () => {
-    const collateral = {
-      depositedShares: 15n,
-      lockedShares: 4n,
-    } as PositionCollateral;
-    expect(unlockedCollateral(collateral)).toBe(11n);
+  it("follows authoritative closability", () => {
     expect(canClosePosition({ closable: true })).toBe(true);
     expect(canClosePosition({ closable: false })).toBe(false);
   });
