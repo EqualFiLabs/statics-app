@@ -10,7 +10,7 @@ import {
 import { encodeFunctionData, erc20Abi, formatUnits, getAddress, parseUnits } from "viem";
 import { usePublicClient } from "wagmi";
 
-import { loadTokenMetadata, type TokenMetadata } from "@/lib/baskets/baskets";
+import { describeBasketError, loadTokenMetadata, type TokenMetadata } from "@/lib/baskets/baskets";
 import {
   phaseTwoBasketAbi,
   phaseTwoExitAbi,
@@ -138,7 +138,12 @@ function ConversionMarket({
             throw new Error("Review the transaction again for this wallet and network.");
           return wallet.sendEvmTransaction(request);
         },
-        describeError: () => "The transaction could not execute at the reviewed terms.",
+        describeError: (error: unknown) => {
+          const message = describeBasketError(error);
+          return message.endsWith("(InsufficientSpendableBalance)")
+            ? message
+            : "The transaction could not execute at the reviewed terms.";
+        },
       };
       const tokensAt = (blockNumber: bigint) =>
         Promise.all(
@@ -338,8 +343,6 @@ function ConversionMarket({
         ...quote.transaction,
         kind: mode === "buy" ? "mint-basket" : "redeem-basket",
         label: mode === "buy" ? "Buy basket with USDG" : "Sell basket for USDG",
-        describeError: () =>
-          "Conversion failed at the reviewed terms. Request a fresh quote before trying again.",
       }).catch((error: unknown) => {
         reset();
         throw error;

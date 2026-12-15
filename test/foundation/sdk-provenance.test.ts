@@ -1,9 +1,25 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { staticsAbi as rootAbi } from "@statics-protocol/sdk";
-import { staticsAbi as phaseOneAbi } from "@statics-protocol/sdk/phase-one";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  staticsAbi as rootAbi,
+  basketTokenAbi as rootTokenAbi,
+  type LoanSnapshot,
+  type PositionPortfolioCounts,
+} from "@statics-protocol/sdk";
+import {
+  staticsAbi as phaseOneAbi,
+  basketTokenAbi as phaseOneTokenAbi,
+  type LoanSnapshot as PhaseOneLoan,
+  type PositionPortfolioCounts as PhaseOneCounts,
+} from "@statics-protocol/sdk/phase-one";
+import {
+  staticsBasketHolderRewardsAbi,
+  staticsBasketWalletTokenAbi,
+  staticsPositionPortfolioAbi,
+  staticsWalletCreditAbi,
+} from "@statics-protocol/sdk/basket-wallet";
 
 const root = resolve(import.meta.dirname, "../..");
 
@@ -27,6 +43,8 @@ describe("vendored Statics SDK", () => {
       sourceChecksums: Record<string, string>;
       extensionSourceChecksums?: Record<string, string>;
       checksums: Record<string, string>;
+      basketWalletSource: { repository: string; path: string; commit: string };
+      basketWalletSourceChecksums: Record<string, string>;
     };
     expect(provenance.protocolCommit).toMatch(/^[a-f0-9]{40}$/);
     expect(provenance.positionStatementProtocolCommit).toMatch(/^[a-f0-9]{40}$/);
@@ -41,6 +59,17 @@ describe("vendored Statics SDK", () => {
       "src/gauge-incentives.ts",
       "src/index.ts",
       "src/range-gauges.ts",
+    ]);
+    expect(provenance.basketWalletSource).toEqual({
+      repository: "https://github.com/EqualFiLabs/statics-sdk",
+      path: ".",
+      commit: expect.stringMatching(/^[a-f0-9]{40}$/),
+    });
+    expect(Object.keys(provenance.basketWalletSourceChecksums).sort()).toEqual([
+      "package.json",
+      "src/basket-conversion.ts",
+      "src/basket-wallet.ts",
+      "src/index.ts",
     ]);
     expect(provenance.source).toEqual({
       repository: "https://github.com/EqualFiLabs/statics-sdk",
@@ -104,6 +133,53 @@ describe("vendored Statics SDK", () => {
       expect(expected, name).toBeDefined();
       expect(rootAbi.filter((item) => "name" in item && item.name === name)).toEqual([expected]);
     }
+  });
+
+  it("exposes exact wallet fragments once in both aggregate ABIs", () => {
+    for (const abi of [rootAbi, phaseOneAbi]) {
+      for (const entry of [
+        ...staticsWalletCreditAbi,
+        ...staticsBasketHolderRewardsAbi,
+        ...staticsPositionPortfolioAbi,
+      ]) {
+        expect(
+          abi.filter(
+            (item) => "name" in item && item.name === entry.name && item.type === entry.type
+          ),
+          entry.name
+        ).toEqual([entry]);
+      }
+      for (const obsolete of [
+        "depositBasketCollateral",
+        "getBasketRewards",
+        "basketIdsOfPosition",
+        "loanIdsOfPosition",
+        "borrowAndStakeLiquidity",
+      ]) {
+        expect(
+          abi.some((item) => "name" in item && item.name === obsolete),
+          obsolete
+        ).toBe(false);
+      }
+      expect(
+        abi.filter((item) => "name" in item && item.name === "basketCreationConfigurationHash")
+      ).toEqual([expect.objectContaining({ stateMutability: "view" })]);
+    }
+    for (const abi of [rootTokenAbi, phaseOneTokenAbi]) {
+      for (const entry of staticsBasketWalletTokenAbi) {
+        expect(
+          abi.filter((item) => item.name === entry.name),
+          entry.name
+        ).toEqual([entry]);
+      }
+    }
+    expectTypeOf<LoanSnapshot>().toEqualTypeOf<PhaseOneLoan>();
+    expectTypeOf<LoanSnapshot>().toHaveProperty("borrower");
+    expectTypeOf<keyof LoanSnapshot>().exclude<"positionId">().toEqualTypeOf<keyof LoanSnapshot>();
+    expectTypeOf<PositionPortfolioCounts>().toEqualTypeOf<PhaseOneCounts>();
+    expectTypeOf<keyof PositionPortfolioCounts>().toEqualTypeOf<
+      "globalRewardAssetCount" | "riskSeriesCount" | "morphoMarketCount"
+    >();
   });
 
   it("installs from the repository-local vendor package", () => {

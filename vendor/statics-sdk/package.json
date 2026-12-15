@@ -21,6 +21,10 @@
     "./basket-conversion": {
       "types": "./dist/basket-conversion.d.ts",
       "import": "./dist/basket-conversion.js"
+    },
+    "./basket-wallet": {
+      "types": "./dist/basket-wallet.d.ts",
+      "import": "./dist/basket-wallet.js"
     }
   },
   "peerDependencies": {

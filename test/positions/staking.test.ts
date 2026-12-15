@@ -1,15 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { staticsPositionMarketAbi } from "@statics-protocol/sdk";
+import type { PublicClient } from "viem";
 
 import {
   checkpointRewardAssetBatches,
   formatMaturity,
   groupByMaturity,
+  loadStakingSnapshot,
   rankRewardCandidates,
   rewardSelectionActionPlan,
   rewardSelectionChanges,
   toggleRewardSelection,
   type RewardSelection,
 } from "@/lib/positions/staking";
+import type { DollarDeployment } from "@/lib/dollar/deployment";
 
 const token = (symbol: string, last: string) => ({
   address: `0x${"0".repeat(39)}${last}` as `0x${string}`,
@@ -37,6 +41,49 @@ function selection(overrides: Partial<RewardSelection> = {}): RewardSelection {
 }
 
 describe("staking maturity", () => {
+  it("maps the full-protocol reward selection without mixing stake and weighted balances", async () => {
+    const readContract = vi.fn(async ({ abi, functionName }) => {
+      expect(abi).toBe(staticsPositionMarketAbi);
+      if (functionName === "stakePosition") {
+        return {
+          stakedBalance: 47n,
+          rewardMultiplierBps: 14_000,
+          claimAssetCount: 2n,
+          optedInAssetCount: 1n,
+        };
+      }
+      if (functionName === "rewardSelection") {
+        return {
+          selected: true,
+          eligibleStake: 21n,
+          eligibleWeight: 29n,
+          pendingStake: 26n,
+          pendingWeight: 36n,
+          eligibleAt: 90_000,
+        };
+      }
+      throw new Error(`Unexpected read: ${functionName}`);
+    });
+    const client = { readContract } as unknown as PublicClient;
+    const deployment = { contracts: { diamond: usdc.address } } as unknown as DollarDeployment;
+    const snapshot = await loadStakingSnapshot(client, deployment, weth.address, 1n, [
+      { token: wbtc },
+    ]);
+    expect(snapshot.stakedBalance).toBe(47n);
+    expect(snapshot.selections).toEqual([
+      {
+        token: wbtc,
+        selected: true,
+        actualEligibleStake: 21n,
+        effectiveEligibleWeight: 29n,
+        actualPendingStake: 26n,
+        effectivePendingWeight: 36n,
+        eligibleAt: 90_000n,
+      },
+    ]);
+    expect(groupByMaturity(snapshot.maturing)[0]?.pendingStake).toBe(26n);
+  });
+
   it("bounds explicit reward checkpoints to eight assets per transaction", () => {
     const assets = Array.from(
       { length: 17 },

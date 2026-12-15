@@ -34,7 +34,6 @@ import {
   protocolActionProgressLabel,
   type ProtocolActionProgress,
 } from "@/lib/protocol/action-plan";
-import { MAX_ERC20_ALLOWANCE } from "@/lib/protocol/approvals";
 import { executeProtocolTransaction } from "@/lib/protocol/transactions";
 import {
   bpsToPercentInput,
@@ -45,6 +44,9 @@ import {
 import { slippagePercentToBps } from "@/lib/portal/slippage";
 import { searchTokenList, type TokenListEntry } from "@/lib/token-list";
 import { useWalletState } from "@/providers/wallet-context";
+
+const POOL_LP_FEE_PIPS = 3_000;
+const POOL_TICK_SPACING = 10;
 
 type ConstituentDraft = {
   asset: Address;
@@ -258,7 +260,7 @@ function BasketCreateRuntime() {
       if (!identityValid) throw new Error("Enter a basket name and a 2-11 character symbol.");
       if (!economicsValid) throw new Error("Review the basket economics and loan safety limits.");
       const refreshed = await assets.refetch();
-      if (!refreshed.data?.every((item) => item.metadata.metadataAvailable)) {
+      if (refreshed.error || !refreshed.data?.every((item) => item.metadata.metadataAvailable)) {
         throw new Error("Every launch asset must remain a readable ERC-20.");
       }
       const freshQuote = makeQuote(refreshed.data);
@@ -267,6 +269,17 @@ function BasketCreateRuntime() {
         throw new Error("Your wallet does not hold enough of every launch asset.");
       }
       const block = await publicClient.getBlock({ blockTag: "latest" });
+      const diamond = configuredDeployment.contracts.diamond;
+      const currentCreationFee = await publicClient.readContract({
+        address: diamond,
+        abi: staticsAbi,
+        functionName: "creationFee",
+        blockNumber: block.number,
+      });
+      if (currentCreationFee !== creation.data) {
+        await creation.refetch();
+        throw new Error("The creation fee changed. Review the launch again.");
+      }
       const transaction = buildCreateBasketTransaction(
         {
           name: name.trim(),
@@ -283,14 +296,17 @@ function BasketCreateRuntime() {
           loanDuration: durationDays * 86_400,
         },
         freshQuote.assets.map((item) => ({
+          lpFee: POOL_LP_FEE_PIPS,
+          tickSpacing: POOL_TICK_SPACING,
+          activateManagedPol: false,
           sqrtPriceAssetPerBasketX96: item.sqrtPriceAssetPerBasketX96,
           pairedAssetAmount: item.seedAssetAmount,
         })),
         freshQuote.assets.map((item) => item.maximumAmount),
         block.timestamp + 1_200n,
-        creation.data
+        currentCreationFee,
+        0n // Managed POL is not activated by this launch.
       );
-      const diamond = configuredDeployment.contracts.diamond;
       await executeProtocolActionPlan(
         [
           ...freshQuote.assets.map((item) => ({
@@ -315,9 +331,15 @@ function BasketCreateRuntime() {
                 data: encodeFunctionData({
                   abi: basketTokenAbi,
                   functionName: "approve",
-                  args: [diamond, MAX_ERC20_ALLOWANCE],
+                  args: [diamond, item.maximumAmount],
                 }),
                 sendTransaction: walletState.sendEvmTransaction,
+                presentation: {
+                  action: `Approve ${item.symbol}`,
+                  description: `Authorize up to ${formatTokenAmount(item.maximumAmount, item.decimals)} ${item.symbol} for the reviewed launch.`,
+                  buttonText: "Approve reviewed amount",
+                  contractName: "Token approval",
+                },
                 describeError: (caught) =>
                   caught instanceof Error ? caught.message : "Approval failed.",
               }).then(() => undefined),
@@ -343,10 +365,17 @@ function BasketCreateRuntime() {
                   const created = parseEventLogs({
                     abi: staticsAbi,
                     eventName: "BasketCreated",
-                    logs: receipt.logs,
+                    logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
                     strict: true,
                   });
-                  if (!created.some((event) => getAddress(event.args.creator) === wallet)) {
+                  if (
+                    !created.some(
+                      (event) =>
+                        getAddress(event.args.creator) === wallet &&
+                        event.args.name === name.trim() &&
+                        event.args.symbol === symbol.trim().toUpperCase()
+                    )
+                  ) {
                     throw new Error("The receipt did not contain the reviewed basket creation.");
                   }
                 },
@@ -682,6 +711,12 @@ function BasketCreateRuntime() {
                   {t("initialSupply", {
                     amount: quote ? formatTokenAmount(quote.basketShares, 18) : "—",
                     symbol,
+                  })}
+                </li>
+                <li>
+                  {t("poolTerms", {
+                    fee: POOL_LP_FEE_PIPS / 10_000,
+                    tickSpacing: POOL_TICK_SPACING,
                   })}
                 </li>
                 <li>{t("creatorRevenue")}</li>

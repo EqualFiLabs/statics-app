@@ -158,6 +158,55 @@ beforeEach(() => {
     }
   );
 });
+describe("wallet credit event handlers", () => {
+  it("tracks the borrower through origination, extension, repayment and recovery", async () => {
+    const borrower = `0x${"a".repeat(40)}`;
+    const payer = `0x${"b".repeat(40)}`;
+    const loanEvent = (name: string, args: object, blockNumber: bigint) =>
+      handlers.get(`Statics:${name}`)!({
+        event: { ...base, args, block: { ...base.block, number: blockNumber } },
+        context: { db, client: { readContract } },
+      });
+    readContract.mockResolvedValue(3_600n);
+    for (const loanId of [1n, 2n]) {
+      await loanEvent(
+        "LoanOriginated",
+        { loanId, borrower, receiver: payer, basketId: 7n, maturity: 20_000 },
+        100n
+      );
+    }
+    expect(rows.get("activeLoan:genesis:1")).toEqual({
+      key: "genesis:1",
+      deploymentId: "genesis",
+      id: 1n,
+      borrower,
+      basketId: 7n,
+      maturity: 20_000n,
+      recoverableAt: 23_600n,
+      updatedAtBlock: 100n,
+    });
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        functionName: "recoveryGracePeriod",
+        blockNumber: 100n,
+      })
+    );
+
+    await loanEvent("LoanExtended", { loanId: 1n, maturity: 25_000 }, 101n);
+    expect(rows.get("activeLoan:genesis:1")).toMatchObject({
+      borrower,
+      maturity: 25_000n,
+      recoverableAt: 28_600n,
+      updatedAtBlock: 101n,
+    });
+    await loanEvent("LoanRepaid", { loanId: 1n, borrower, payer }, 102n);
+    expect(rows.has("activeLoan:genesis:1")).toBe(false);
+    expect(rows.get("activeLoan:genesis:2")).toMatchObject({ borrower });
+    await loanEvent("LoanRecovered", { loanId: 2n, borrower, caller: payer }, 103n);
+    expect(rows.has("activeLoan:genesis:2")).toBe(false);
+  });
+});
+
 describe("actual Phase 1 event handlers", () => {
   it("stores ending state for multiple allocation changes and wrapped wallet calls", async () => {
     await run("PositionGaugeAllocationsSet", base);

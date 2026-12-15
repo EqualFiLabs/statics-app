@@ -10,20 +10,20 @@ import {
   parseEventLogs,
   type Address,
   type TransactionReceipt,
+  maxUint256,
 } from "viem";
 import { usePublicClient, useWalletClient } from "wagmi";
 
+import { BasketStatus, basketTokenAbi, v4PositionManagerReadAbi } from "@statics-protocol/sdk";
 import {
-  BasketStatus,
-  basketTokenAbi,
   buildBorrowAndProvideLiquidityCall,
   buildBorrowCall,
   buildExtendCall,
   buildRecoverCall,
   buildRepayCall,
-  staticsAbi,
-  v4PositionManagerReadAbi,
-} from "@statics-protocol/sdk";
+  staticsBasketWalletTokenAbi,
+  staticsWalletCreditAbi,
+} from "@statics-protocol/sdk/basket-wallet";
 
 import { AddressDisplay } from "@/components/protocol/AddressDisplay";
 import { AmountPercentageSlider } from "@/components/protocol/PercentageSlider";
@@ -43,12 +43,11 @@ import {
   borrowedLiquidityDeadline,
   borrowedLiquidityReadiness,
   calculateBorrowLiquidityPlan,
-  loadLiquidityCatalog,
-  type CanonicalPoolRecord,
+  loadBorrowLiquidityPools,
+  type BorrowLiquidityPool,
   type BorrowLiquidityPlan,
 } from "@/lib/liquidity/liquidity";
 import {
-  borrowableCollateral,
   deriveLoanActionAvailability,
   describeLoanError,
   hasExtensionExcess,
@@ -58,18 +57,19 @@ import {
   loadBorrowQuote,
   loadExtensionQuote,
   loadLoanCatalog,
+  loadRecoveryQuote,
   validateExtensionGrossAmounts,
   type BorrowQuote,
   type BorrowDestination,
   type ExtensionQuote,
   type LoanMode,
   type LoanRecord,
+  type RecoveryQuote,
 } from "@/lib/loans/loans";
 import {
   ConfirmationVerificationError,
   executeProtocolTransaction,
 } from "@/lib/protocol/transactions";
-import { MAX_ERC20_ALLOWANCE } from "@/lib/protocol/approvals";
 import { useWalletState } from "@/providers/wallet-context";
 import { useAppLocale } from "@/i18n/client";
 import type { AppLocale } from "@/i18n/config";
@@ -145,7 +145,8 @@ function LoansRuntime({
     walletState.status === "ready" && walletState.address ? getAddress(walletState.address) : null;
   const [mode, setMode] = useState<LoanMode>("borrow");
   const [selectedLoanId, setSelectedLoanId] = useState("");
-  const [selectedPositionId, setSelectedPositionId] = useState("");
+  const [loanIdInput, setLoanIdInput] = useState("");
+  const [lookedUpLoanId, setLookedUpLoanId] = useState<bigint>();
   const [selectedBasketId, setSelectedBasketId] = useState("");
   const [sharesInput, setSharesInput] = useState("");
   const [borrowDestination, setBorrowDestination] =
@@ -167,6 +168,7 @@ function LoansRuntime({
         ? deploymentState.deployment.protocolCommit
         : "unconfigured",
       wallet,
+      lookedUpLoanId?.toString(),
     ],
     enabled:
       protocol.available &&
@@ -180,53 +182,45 @@ function LoansRuntime({
         throw new Error("No verified Statics deployment is configured.");
       }
       await verifyDollarDeployment(publicClient, deploymentState.deployment);
-      return loadLoanCatalog(publicClient, deploymentState.deployment, wallet);
+      return loadLoanCatalog(publicClient, deploymentState.deployment, wallet, lookedUpLoanId);
     },
   });
-  const liquidityCatalog = useQuery({
+  const basket =
+    catalog.data?.baskets.find((item) => item.basketId.toString() === selectedBasketId) ??
+    catalog.data?.baskets.find(
+      (item) => item.status === BasketStatus.Active && item.spendableBalance > 0n
+    ) ??
+    catalog.data?.baskets[0];
+  const shares = basket ? (parseAmountInput(sharesInput, basket.token.decimals, locale) ?? 0n) : 0n;
+  const liquidityPools = useQuery({
     queryKey: [
       "liquidity-catalog",
-      deploymentState.status === "configured" ? deploymentState.deployment.chainId : null,
-      deploymentState.status === "configured"
-        ? deploymentState.deployment.protocolCommit
-        : "unconfigured",
+      deploymentState.deployment.chainId,
+      deploymentState.deployment.protocolCommit,
       wallet,
+      basket?.basketId.toString(),
+      catalog.data?.currentBlock.toString(),
     ],
     enabled:
       protocol.available &&
       mode === "borrow" &&
       borrowDestination === "liquidity" &&
-      deploymentState.status === "configured" &&
       Boolean(deploymentState.deployment.liquidity) &&
-      Boolean(publicClient) &&
-      Boolean(wallet) &&
-      walletState.status === "ready" &&
+      Boolean(publicClient && wallet && basket && catalog.data) &&
       walletState.isTargetChain,
     queryFn: () => {
-      if (!publicClient || !wallet || deploymentState.status !== "configured") {
+      if (!publicClient || !basket || !catalog.data) {
         throw new Error("No verified liquidity deployment is configured.");
       }
-      return loadLiquidityCatalog(publicClient, deploymentState.deployment, wallet);
+      return loadBorrowLiquidityPools(
+        publicClient,
+        deploymentState.deployment,
+        basket,
+        catalog.data.currentBlock
+      );
     },
   });
-
-  const position =
-    catalog.data?.positions.find((item) => item.positionId.toString() === selectedPositionId) ??
-    catalog.data?.positions.find((item) => item.collateral.length > 0);
-  const positionCollateral =
-    position?.collateral.find((item) => item.basket.basketId.toString() === selectedBasketId) ??
-    position?.collateral[0];
-  const basket = positionCollateral?.basket;
-  const shares = basket ? (parseAmountInput(sharesInput, basket.token.decimals, locale) ?? 0n) : 0n;
-  const borrowPools =
-    basket?.constituents
-      .map((constituent) =>
-        liquidityCatalog.data?.pools.find(
-          (pool) =>
-            pool.basketId === basket.basketId && pool.asset.address === constituent.token.address
-        )
-      )
-      .filter((pool): pool is CanonicalPoolRecord => pool !== undefined) ?? [];
+  const borrowPools = liquidityPools.data ?? [];
   const borrowLiquidityPlan =
     basket && shares > 0n && borrowPools.length === basket.constituents.length
       ? calculateBorrowLiquidityPlan({
@@ -244,25 +238,40 @@ function LoansRuntime({
       ? null
       : deploymentState.status !== "configured" || !deploymentState.deployment.liquidity
         ? "Borrow-to-liquidity is not configured on this deployment."
-        : liquidityCatalog.isError
+        : liquidityPools.isError
           ? "Canonical pool state is unavailable."
-          : !liquidityCatalog.data
+          : !liquidityPools.data
             ? "Loading canonical pool state…"
             : borrowLiquidityUtilization === 0
               ? "Move the allocation slider above 0 to create liquidity positions."
               : borrowedLiquidityReadiness(basket, borrowPools, borrowLiquidityPlan);
 
   const ownedLoans = catalog.data?.ownedLoans ?? [];
+  const requestedLoan = catalog.data?.requestedLoan;
   const recoveryLoans = [
     ...ownedLoans.filter((loan) => loan.timeline === "recoverable"),
     ...(catalog.data?.publicRecoverableLoans ?? []),
   ];
-  const selectableLoans = mode === "recover" ? recoveryLoans : ownedLoans;
+  const defaultLoans = mode === "recover" ? recoveryLoans : ownedLoans;
+  const requestedLoanEligible =
+    requestedLoan &&
+    (mode === "repay" ||
+      (mode === "recover" && requestedLoan.timeline === "recoverable") ||
+      (mode === "extend" && requestedLoan.walletOwned));
   const selectedLoan =
-    selectableLoans.find((loan) => loan.loanId.toString() === selectedLoanId) ?? selectableLoans[0];
+    requestedLoanEligible && requestedLoan.loanId.toString() === selectedLoanId
+      ? requestedLoan
+      : (defaultLoans.find((loan) => loan.loanId.toString() === selectedLoanId) ??
+        (selectedLoanId ? undefined : defaultLoans[0]));
 
   const borrowQuote = useQuery({
-    queryKey: ["loan-borrow-quote", basket?.basketId.toString(), shares.toString()],
+    queryKey: [
+      "loan-borrow-quote",
+      deploymentState.deployment.protocolCommit,
+      deploymentState.deployment.chainId,
+      basket?.basketId.toString(),
+      shares.toString(),
+    ],
     enabled:
       protocol.available &&
       mode === "borrow" &&
@@ -280,7 +289,12 @@ function LoansRuntime({
   });
 
   const extensionQuote = useQuery({
-    queryKey: ["loan-extension-quote", selectedLoan?.loanId.toString()],
+    queryKey: [
+      "loan-extension-quote",
+      deploymentState.deployment.protocolCommit,
+      deploymentState.deployment.chainId,
+      selectedLoan?.loanId.toString(),
+    ],
     enabled:
       protocol.available &&
       mode === "extend" &&
@@ -295,6 +309,26 @@ function LoansRuntime({
       return loadExtensionQuote(publicClient, deploymentState.deployment, selectedLoan.loanId);
     },
   });
+
+  const recoveryQuote = useQuery({
+    queryKey: [
+      "loan-recovery-quote",
+      deploymentState.deployment.protocolCommit,
+      deploymentState.deployment.chainId,
+      selectedLoan?.loanId.toString(),
+    ],
+    enabled:
+      protocol.available &&
+      mode === "recover" &&
+      Boolean(publicClient) &&
+      selectedLoan?.timeline === "recoverable",
+    queryFn: () => {
+      if (!publicClient || !selectedLoan) throw new Error("The recovery quote is unavailable.");
+      return loadRecoveryQuote(publicClient, deploymentState.deployment, selectedLoan.loanId);
+    },
+  });
+  const currentRecoveryQuote =
+    recoveryQuote.data?.loanId === selectedLoan?.loanId ? recoveryQuote.data : undefined;
 
   const currentBorrowQuote = isCurrentBorrowQuote(borrowQuote.data, basket?.basketId, shares)
     ? borrowQuote.data
@@ -325,7 +359,7 @@ function LoansRuntime({
 
   const requirements =
     mode === "repay"
-      ? selectedLoan?.assets.map((asset) => asset.principal)
+      ? selectedLoan?.assets.map((asset) => asset.repaymentAmount)
       : mode === "extend"
         ? (parsedGross ?? undefined)
         : undefined;
@@ -351,12 +385,17 @@ function LoansRuntime({
                     : extensionQuote.isFetching
                       ? "refreshing"
                       : "idle"
-                : "ready",
+                : mode === "recover"
+                  ? recoveryQuote.isError
+                    ? "error"
+                    : currentRecoveryQuote
+                      ? "ready"
+                      : "refreshing"
+                  : "ready",
           timeline: selectedLoan?.timeline,
           walletOwned: selectedLoan?.walletOwned,
           basketStatus: basket?.status,
-          availableCollateral:
-            position && basket ? borrowableCollateral(position, basket.basketId) : 0n,
+          availableCollateral: basket?.spendableBalance,
           requirements,
           balances: selectedLoan?.assets.map((asset) => asset.walletBalance),
           allowances: selectedLoan?.assets.map((asset) => asset.allowance),
@@ -364,11 +403,11 @@ function LoansRuntime({
         })
       : {
           kind: "blocked" as const,
-          label: mode === "recover" ? "No recoverable loans" : "No owned loans",
+          label: "Select a loan",
           reason:
             mode === "recover"
               ? "No loan is currently beyond its recovery grace period."
-              : "This wallet does not own an open loan.",
+              : "Select an open loan or enter its ID.",
           executable: false,
         };
   const action =
@@ -395,6 +434,8 @@ function LoansRuntime({
   const updateMode = (nextMode: LoanMode) => {
     setMode(nextMode);
     setSelectedLoanId("");
+    setLookedUpLoanId(undefined);
+    setLoanIdInput("");
     clearInteractionError();
   };
 
@@ -417,7 +458,7 @@ function LoansRuntime({
     try {
       await publicClient.readContract({
         address: deploymentState.deployment.contracts.diamond,
-        abi: staticsAbi,
+        abi: staticsWalletCreditAbi,
         functionName: "loan",
         args: [loanId],
       });
@@ -429,9 +470,8 @@ function LoansRuntime({
   };
 
   const borrowIntoLiquidity = async (
-    freshPosition: NonNullable<typeof position>,
     freshBasket: NonNullable<typeof basket>,
-    freshCollateral: NonNullable<typeof positionCollateral>,
+    blockNumber: bigint,
     standardQuote: BorrowQuote
   ) => {
     if (
@@ -442,41 +482,16 @@ function LoansRuntime({
     ) {
       throw new Error("Borrow-to-liquidity is not configured on this deployment.");
     }
-    const refreshedLiquidity = await liquidityCatalog.refetch();
-    const liquidityState = refreshedLiquidity.data;
-    if (!liquidityState) {
-      throw refreshedLiquidity.error ?? new Error("Fresh canonical pool state is unavailable.");
+    const [basketPools, latestBlock] = await Promise.all([
+      loadBorrowLiquidityPools(publicClient, deploymentState.deployment, freshBasket, blockNumber),
+      publicClient.getBlock({ blockNumber }),
+    ]);
+    if (basketPools.some((pool) => pool.decommissioned || !pool.managerSynced)) {
+      throw new Error("Every canonical pool must be live and registered for borrowed liquidity.");
     }
-    if (
-      !liquidityState.positionRecords.some(
-        (candidate) => candidate.positionId === freshPosition.positionId
-      )
-    ) {
-      throw new Error("The selected position is not available to the connected wallet.");
-    }
-    const liquidityBasket = liquidityState.baskets.find(
-      (candidate) => candidate.basketId === freshBasket.basketId
-    );
-    if (!liquidityBasket) throw new Error("The selected basket is unavailable to liquidity.");
-    if (liquidityBasket.status !== BasketStatus.Active) {
-      throw new Error("The selected basket is not active.");
-    }
-    const basketPools = liquidityBasket.constituents.map((constituent) => {
-      const matching = liquidityState.pools.find(
-        (pool) =>
-          pool.basketId === liquidityBasket.basketId &&
-          pool.asset.address === constituent.token.address
-      );
-      if (!matching) throw new Error(`No canonical pool exists for ${constituent.token.symbol}.`);
-      if (matching.decommissioned || !matching.managerSynced) {
-        throw new Error(`${constituent.token.symbol} pool is not ready for borrowed liquidity.`);
-      }
-      return matching;
-    });
-    const latestBlock = await publicClient.getBlock({ blockTag: "latest" });
     const deadline = borrowedLiquidityDeadline(latestBlock.timestamp);
     const plan = calculateBorrowLiquidityPlan({
-      basket: liquidityBasket,
+      basket: freshBasket,
       sharesIn: shares,
       pools: basketPools,
       weights: borrowPoolWeights,
@@ -506,22 +521,16 @@ function LoansRuntime({
       wallet,
       chainId: deploymentState.deployment.chainId,
       kind: "borrow-liquidity",
-      label: `Borrow against Position #${freshPosition.positionId.toString()} into liquidity`,
+      label: `Borrow against ${freshBasket.symbol} into liquidity`,
       amount: `${displayAmount(shares, freshBasket.token.decimals)} ${freshBasket.symbol}`,
       to: diamond,
-      data: buildBorrowAndProvideLiquidityCall(
-        freshPosition.positionId,
-        freshBasket.basketId,
-        shares,
-        quote.pools,
-        wallet
-      ),
+      data: buildBorrowAndProvideLiquidityCall(freshBasket.basketId, shares, quote.pools, wallet),
       sendTransaction: walletState.sendEvmTransaction,
       describeError: describeLoanError,
       validateSimulation: (result) => {
         if (!result) throw new Error("The borrowed-liquidity simulation returned no result.");
         const simulated = decodeFunctionResult({
-          abi: staticsAbi,
+          abi: staticsWalletCreditAbi,
           functionName: "borrowAndProvideLiquidity",
           data: result,
         });
@@ -536,52 +545,49 @@ function LoansRuntime({
           throw new Error("The simulated loan identity is unavailable.");
         }
         const originated = parseEventLogs({
-          abi: staticsAbi,
+          abi: staticsWalletCreditAbi,
           eventName: "LoanOriginated",
           logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
           strict: true,
         }).find(
           (event) =>
             event.args.loanId === simulatedLoanId &&
-            event.args.positionId === freshPosition.positionId &&
+            getAddress(event.args.borrower) === wallet &&
             event.args.basketId === freshBasket.basketId &&
             event.args.sharesIn === shares &&
             event.args.feeShares === quote.borrow.feeShares &&
             event.args.collateralShares === quote.borrow.collateralShares &&
+            event.args.debtShares === standardQuote.debtShares &&
+            event.args.penaltyShares === standardQuote.penaltyShares &&
             getAddress(event.args.receiver) === wallet
         );
         const provided = parseEventLogs({
-          abi: staticsAbi,
+          abi: staticsWalletCreditAbi,
           eventName: "BorrowedLiquidityProvided",
           logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
           strict: true,
         }).find(
           (event) =>
             event.args.loanId === simulatedLoanId &&
-            event.args.positionId === freshPosition.positionId &&
+            getAddress(event.args.borrower) === wallet &&
             event.args.basketId === freshBasket.basketId &&
             getAddress(event.args.lpRecipient) === wallet &&
             event.args.sharesIn === shares &&
             event.args.basketSharesMinted === quote.basketSharesMinted
         );
         const minted = parseEventLogs({
-          abi: staticsAbi,
+          abi: staticsWalletCreditAbi,
           eventName: "BorrowedLiquidityPositionMinted",
           logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
           strict: true,
         }).filter((event) => event.args.loanId === simulatedLoanId);
-        const [loan, collateralAfter, nftState] = await Promise.all([
+        const [loan, nftState] = await Promise.all([
           publicClient.readContract({
             address: diamond,
-            abi: staticsAbi,
+            abi: staticsWalletCreditAbi,
             functionName: "loan",
             args: [simulatedLoanId],
-          }),
-          publicClient.readContract({
-            address: diamond,
-            abi: staticsAbi,
-            functionName: "basketCollateralPosition",
-            args: [freshPosition.positionId, freshBasket.basketId],
+            blockNumber: receipt.blockNumber,
           }),
           Promise.all(
             simulatedTokenIds.map(async (tokenId) => ({
@@ -590,12 +596,14 @@ function LoansRuntime({
                 abi: v4PositionManagerReadAbi,
                 functionName: "ownerOf",
                 args: [tokenId],
+                blockNumber: receipt.blockNumber,
               }),
               liquidity: await publicClient.readContract({
                 address: positionManager,
                 abi: v4PositionManagerReadAbi,
                 functionName: "getPositionLiquidity",
                 args: [tokenId],
+                blockNumber: receipt.blockNumber,
               }),
             }))
           ),
@@ -616,18 +624,18 @@ function LoansRuntime({
                   event.args.liquidity === quote.pools[index]?.liquidity
               )
           ) ||
-          loan.positionId !== freshPosition.positionId ||
+          getAddress(loan.borrower) !== wallet ||
           loan.basketId !== freshBasket.basketId ||
           loan.collateralShares !== quote.borrow.collateralShares ||
           loan.feeShares !== quote.borrow.feeShares ||
+          loan.debtShares !== standardQuote.debtShares ||
+          loan.penaltyShares !== standardQuote.penaltyShares ||
+          loan.assets.length !== standardQuote.assets.length ||
+          loan.assets.some((asset, index) => getAddress(asset) !== standardQuote.assets[index]) ||
           loan.principals.length !== quote.borrow.principals.length ||
           loan.principals.some(
             (principal, index) => principal !== quote.borrow.principals[index]?.amount
           ) ||
-          collateralAfter.depositedShares !==
-            freshCollateral.depositedShares - quote.borrow.feeShares ||
-          collateralAfter.lockedShares !==
-            freshCollateral.lockedShares + quote.borrow.collateralShares ||
           nftState.some(
             (item, index) =>
               getAddress(item.owner) !== wallet || item.liquidity !== quote.pools[index]?.liquidity
@@ -656,24 +664,35 @@ function LoansRuntime({
       if (!refreshedResult.data)
         throw refreshedResult.error ?? new Error("Loan state unavailable.");
       const refreshedCatalog = refreshedResult.data;
-      const freshPosition =
-        refreshedCatalog.positions.find((item) => item.positionId === position?.positionId) ??
-        refreshedCatalog.positions.find((item) => item.collateral.length > 0);
       const freshLoan = selectedLoan
-        ? [...refreshedCatalog.ownedLoans, ...refreshedCatalog.publicRecoverableLoans].find(
-            (loan) => loan.loanId === selectedLoan.loanId
-          )
+        ? [
+            refreshedCatalog.requestedLoan,
+            ...refreshedCatalog.ownedLoans,
+            ...refreshedCatalog.publicRecoverableLoans,
+          ].find((loan) => loan?.loanId === selectedLoan.loanId)
         : undefined;
 
       if (mode === "borrow") {
-        if (!freshPosition || !basket || shares <= 0n) {
-          throw new Error("Select deposited collateral and enter basket shares.");
-        }
-        const freshCollateral = freshPosition.collateral.find(
-          (item) => item.basket.basketId === basket.basketId
+        const freshBasket = refreshedCatalog.baskets.find(
+          (item) => item.basketId === basket?.basketId
         );
-        if (!freshCollateral || borrowableCollateral(freshPosition, basket.basketId) < shares) {
-          throw new Error("The selected position no longer has enough unlocked collateral.");
+        if (
+          !freshBasket ||
+          !basket ||
+          !currentBorrowQuote ||
+          shares <= 0n ||
+          freshBasket.status !== BasketStatus.Active
+        ) {
+          throw new Error("Select an active basket and enter basket shares.");
+        }
+        const spendable = await publicClient.readContract({
+          address: freshBasket.token.address,
+          abi: staticsBasketWalletTokenAbi,
+          functionName: "spendableBalanceOf",
+          args: [wallet],
+        });
+        if (shares > spendable) {
+          throw new Error("Your wallet no longer has enough spendable BasketToken shares.");
         }
         const quote = await loadBorrowQuote(
           publicClient,
@@ -681,18 +700,33 @@ function LoansRuntime({
           basket.basketId,
           shares
         );
+        if (
+          quote.feeShares !== currentBorrowQuote.feeShares ||
+          quote.collateralShares !== currentBorrowQuote.collateralShares ||
+          quote.debtShares !== currentBorrowQuote.debtShares ||
+          quote.penaltyShares !== currentBorrowQuote.penaltyShares ||
+          !sameVector(quote.principals, currentBorrowQuote.principals) ||
+          quote.assets.length !== currentBorrowQuote.assets.length ||
+          quote.assets.some((asset, index) => asset !== currentBorrowQuote.assets[index])
+        ) {
+          await borrowQuote.refetch();
+          throw new Error(
+            "The current borrow quote changed. Review the new amount before continuing."
+          );
+        }
         if (borrowDestination === "liquidity") {
-          await borrowIntoLiquidity(freshPosition, freshCollateral.basket, freshCollateral, quote);
-          await Promise.all([catalog.refetch(), liquidityCatalog.refetch(), borrowQuote.refetch()]);
+          await borrowIntoLiquidity(freshBasket, refreshedCatalog.currentBlock, quote);
+          await Promise.all([catalog.refetch(), liquidityPools.refetch(), borrowQuote.refetch()]);
           return;
         }
-        const data = buildBorrowCall(freshPosition.positionId, basket.basketId, shares, wallet);
+        const data = buildBorrowCall(basket.basketId, shares, wallet);
+        let simulatedLoanId: bigint | undefined;
         await executeProtocolTransaction({
           publicClient,
           wallet,
           chainId: deploymentState.deployment.chainId,
           kind: "borrow-loan",
-          label: `Borrow against Position #${freshPosition.positionId.toString()}`,
+          label: `Borrow against ${basket.symbol}`,
           amount: `${displayAmount(shares, basket.token.decimals)} ${basket.symbol}`,
           to: deploymentState.deployment.contracts.diamond,
           data,
@@ -700,37 +734,40 @@ function LoansRuntime({
           describeError: describeLoanError,
           validateSimulation: (result) => {
             if (!result) throw new Error("The borrow simulation returned no loan ID.");
-            const [, simulatedPrincipals] = decodeFunctionResult({
-              abi: staticsAbi,
+            const [loanId, simulatedPrincipals] = decodeFunctionResult({
+              abi: staticsWalletCreditAbi,
               functionName: "borrow",
               data: result,
             });
+            simulatedLoanId = loanId;
             if (!sameVector(simulatedPrincipals, quote.principals)) {
               throw new Error("The borrow simulation does not match the current principal quote.");
             }
           },
           verifyConfirmation: (receipt) =>
-            verifyBorrowConfirmation(
-              receipt,
-              quote,
-              freshPosition.positionId,
-              freshCollateral.depositedShares,
-              freshCollateral.lockedShares
-            ),
+            verifyBorrowConfirmation(receipt, quote, wallet, simulatedLoanId),
         });
       } else {
         if (!freshLoan) throw new Error("The selected loan is no longer open.");
         if (mode === "recover" && freshLoan.timeline !== "recoverable") {
           throw new Error("The selected loan is not yet recoverable.");
         }
-        if (mode === "extend" && freshLoan.timeline !== "active") {
-          throw new Error("The selected loan has matured and can no longer be extended.");
+        if (mode === "extend" && (!freshLoan.walletOwned || freshLoan.timeline !== "active")) {
+          throw new Error("Only the borrower can extend a loan before maturity.");
         }
 
         let currentRequirements: readonly bigint[] = [];
         let extension: ExtensionQuote | null = null;
         if (mode === "repay") {
-          currentRequirements = freshLoan.assets.map((asset) => asset.principal);
+          if (
+            !selectedLoan ||
+            !sameVector(
+              freshLoan.assets.map((asset) => asset.repaymentAmount),
+              selectedLoan.assets.map((asset) => asset.repaymentAmount)
+            )
+          )
+            throw new Error("The current repayment amounts changed. Review the loan again.");
+          currentRequirements = freshLoan.assets.map((asset) => asset.repaymentAmount);
         } else if (mode === "extend") {
           extension = await loadExtensionQuote(
             publicClient,
@@ -771,7 +808,7 @@ function LoansRuntime({
           const data = encodeFunctionData({
             abi: basketTokenAbi,
             functionName: "approve",
-            args: [deploymentState.deployment.contracts.diamond, MAX_ERC20_ALLOWANCE],
+            args: [deploymentState.deployment.contracts.diamond, amount],
           });
           await executeProtocolTransaction({
             publicClient,
@@ -784,6 +821,12 @@ function LoansRuntime({
             data,
             sendTransaction: walletState.sendEvmTransaction,
             describeError: describeLoanError,
+            presentation: {
+              action: `Approve ${loanAsset.token.symbol}`,
+              description: `Allow the Diamond to take up to ${formatUnits(amount, loanAsset.token.decimals)} ${loanAsset.token.symbol} for this loan.`,
+              buttonText: "Approve reviewed amount",
+              contractName: "Token approval",
+            },
             validateSimulation: (result) => {
               if (!result) return;
               const approved = decodeFunctionResult({
@@ -807,12 +850,6 @@ function LoansRuntime({
           });
         }
         if (mode === "repay") {
-          const collateralBefore = await publicClient.readContract({
-            address: deploymentState.deployment.contracts.diamond,
-            abi: staticsAbi,
-            functionName: "basketCollateralPosition",
-            args: [freshLoan.positionId, freshLoan.basket.basketId],
-          });
           await executeProtocolTransaction({
             publicClient,
             wallet,
@@ -824,21 +861,22 @@ function LoansRuntime({
             data: buildRepayCall(freshLoan.loanId),
             sendTransaction: walletState.sendEvmTransaction,
             describeError: describeLoanError,
-            verifyConfirmation: async () => {
+            verifyConfirmation: async (receipt) => {
+              const closed = parseEventLogs({
+                abi: staticsWalletCreditAbi,
+                eventName: "LoanRepaid",
+                logs: receipt.logs.filter(
+                  (log) => getAddress(log.address) === deploymentState.deployment.contracts.diamond
+                ),
+                strict: true,
+              }).some(
+                (event) =>
+                  event.args.loanId === freshLoan.loanId &&
+                  getAddress(event.args.borrower) === freshLoan.borrower &&
+                  getAddress(event.args.payer) === wallet
+              );
+              if (!closed) throw new Error("The receipt did not contain the reviewed repayment.");
               await assertLoanClosed(freshLoan.loanId);
-              const collateralAfter = await publicClient.readContract({
-                address: deploymentState.deployment.contracts.diamond,
-                abi: staticsAbi,
-                functionName: "basketCollateralPosition",
-                args: [freshLoan.positionId, freshLoan.basket.basketId],
-              });
-              if (
-                collateralAfter.depositedShares !== collateralBefore.depositedShares ||
-                collateralAfter.lockedShares !==
-                  collateralBefore.lockedShares - freshLoan.collateralShares
-              ) {
-                throw new Error("The repaid loan collateral did not unlock as expected.");
-              }
             },
           });
         } else if (mode === "extend" && extension) {
@@ -858,7 +896,7 @@ function LoansRuntime({
             verifyConfirmation: async () => {
               const after = await publicClient.readContract({
                 address: deploymentState.deployment.contracts.diamond,
-                abi: staticsAbi,
+                abi: staticsWalletCreditAbi,
                 functionName: "loan",
                 args: [freshLoan.loanId],
               });
@@ -871,12 +909,28 @@ function LoansRuntime({
             },
           });
         } else if (mode === "recover") {
-          const collateralBefore = await publicClient.readContract({
-            address: deploymentState.deployment.contracts.diamond,
-            abi: staticsAbi,
-            functionName: "basketCollateralPosition",
-            args: [freshLoan.positionId, freshLoan.basket.basketId],
-          });
+          const freshQuote = await loadRecoveryQuote(
+            publicClient,
+            deploymentState.deployment,
+            freshLoan.loanId
+          );
+          if (
+            !currentRecoveryQuote ||
+            freshQuote.recoverableAt !== currentRecoveryQuote.recoverableAt ||
+            freshQuote.burnShares !== currentRecoveryQuote.burnShares ||
+            freshQuote.unlockedShares !== currentRecoveryQuote.unlockedShares ||
+            freshQuote.assets.length !== currentRecoveryQuote.assets.length ||
+            freshQuote.assets.some(
+              (asset, index) => asset !== currentRecoveryQuote.assets[index]
+            ) ||
+            !sameVector(freshQuote.callerAmounts, currentRecoveryQuote.callerAmounts) ||
+            !sameVector(freshQuote.protocolAmounts, currentRecoveryQuote.protocolAmounts)
+          ) {
+            await recoveryQuote.refetch();
+            throw new Error(
+              "The recovery quote changed. Review the new amounts before continuing."
+            );
+          }
           await executeProtocolTransaction({
             publicClient,
             wallet,
@@ -891,22 +945,24 @@ function LoansRuntime({
             data: buildRecoverCall(freshLoan.loanId),
             sendTransaction: walletState.sendEvmTransaction,
             describeError: describeLoanError,
-            verifyConfirmation: async () => {
+            verifyConfirmation: async (receipt) => {
+              const closed = parseEventLogs({
+                abi: staticsWalletCreditAbi,
+                eventName: "LoanRecovered",
+                logs: receipt.logs.filter(
+                  (log) => getAddress(log.address) === deploymentState.deployment.contracts.diamond
+                ),
+                strict: true,
+              }).some(
+                (event) =>
+                  event.args.loanId === freshLoan.loanId &&
+                  getAddress(event.args.borrower) === freshLoan.borrower &&
+                  getAddress(event.args.caller) === wallet &&
+                  event.args.burnedShares === freshQuote.burnShares &&
+                  event.args.unlockedShares === freshQuote.unlockedShares
+              );
+              if (!closed) throw new Error("The receipt did not contain the reviewed recovery.");
               await assertLoanClosed(freshLoan.loanId);
-              const collateralAfter = await publicClient.readContract({
-                address: deploymentState.deployment.contracts.diamond,
-                abi: staticsAbi,
-                functionName: "basketCollateralPosition",
-                args: [freshLoan.positionId, freshLoan.basket.basketId],
-              });
-              if (
-                collateralAfter.depositedShares !==
-                  collateralBefore.depositedShares - freshLoan.collateralShares ||
-                collateralAfter.lockedShares !==
-                  collateralBefore.lockedShares - freshLoan.collateralShares
-              ) {
-                throw new Error("Recovered collateral did not leave the position as expected.");
-              }
             },
           });
         }
@@ -925,48 +981,44 @@ function LoansRuntime({
   const verifyBorrowConfirmation = async (
     receipt: TransactionReceipt,
     quote: BorrowQuote,
-    positionId: bigint,
-    depositedBefore: bigint,
-    lockedBefore: bigint
+    borrower: Address,
+    simulatedLoanId: bigint | undefined
   ) => {
     if (!publicClient || deploymentState.status !== "configured") return;
-    const logs = parseEventLogs({
-      abi: staticsAbi,
+    const diamond = deploymentState.deployment.contracts.diamond;
+    const event = parseEventLogs({
+      abi: staticsWalletCreditAbi,
       eventName: "LoanOriginated",
-      logs: receipt.logs,
+      logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
       strict: true,
-    });
-    const event = logs.find(
+    }).find(
       (log) =>
-        log.args.positionId === positionId &&
+        log.args.loanId === simulatedLoanId &&
+        getAddress(log.args.borrower) === borrower &&
+        getAddress(log.args.receiver) === borrower &&
         log.args.basketId === quote.basketId &&
-        log.args.sharesIn === quote.sharesIn
+        log.args.sharesIn === quote.sharesIn &&
+        log.args.feeShares === quote.feeShares &&
+        log.args.collateralShares === quote.collateralShares &&
+        log.args.debtShares === quote.debtShares &&
+        log.args.penaltyShares === quote.penaltyShares
     );
     if (!event) throw new Error("The receipt did not contain the reviewed LoanOriginated event.");
-    const [loanAfter, collateralAfter] = await Promise.all([
-      publicClient.readContract({
-        address: deploymentState.deployment.contracts.diamond,
-        abi: staticsAbi,
-        functionName: "loan",
-        args: [event.args.loanId],
-      }),
-      publicClient.readContract({
-        address: deploymentState.deployment.contracts.diamond,
-        abi: staticsAbi,
-        functionName: "basketCollateralPosition",
-        args: [positionId, quote.basketId],
-      }),
-    ]);
+    const loan = await publicClient.readContract({
+      address: diamond,
+      abi: staticsWalletCreditAbi,
+      functionName: "loan",
+      args: [event.args.loanId],
+      blockNumber: receipt.blockNumber,
+    });
     if (
-      loanAfter.positionId !== positionId ||
-      loanAfter.basketId !== quote.basketId ||
-      loanAfter.collateralShares !== quote.collateralShares ||
-      loanAfter.feeShares !== quote.feeShares ||
-      !sameVector(loanAfter.principals, quote.principals) ||
-      collateralAfter.lockedShares !== lockedBefore + quote.collateralShares ||
-      collateralAfter.depositedShares !== depositedBefore - quote.feeShares ||
-      event.args.feeShares !== quote.feeShares ||
-      event.args.collateralShares !== quote.collateralShares
+      getAddress(loan.borrower) !== borrower ||
+      loan.basketId !== quote.basketId ||
+      loan.collateralShares !== quote.collateralShares ||
+      loan.feeShares !== quote.feeShares ||
+      !sameVector(loan.principals, quote.principals) ||
+      loan.assets.length !== quote.assets.length ||
+      loan.assets.some((asset, index) => getAddress(asset) !== quote.assets[index])
     ) {
       throw new Error("The confirmed loan state does not match the reviewed borrow quote.");
     }
@@ -1065,8 +1117,8 @@ function LoansRuntime({
               empty={{
                 title: "You do not have any loans",
                 description:
-                  "Borrow against collateral you have locked in a position. Each loan stands on its own, with its own due date.",
-                action: { label: "View your positions", href: "/app/positions" },
+                  "Borrow against BasketToken shares in your wallet. Each loan has its own due date.",
+                action: { label: "View baskets", href: "/app/baskets" },
               }}
             />
           ) : (
@@ -1135,10 +1187,45 @@ function LoansRuntime({
             ))}
           </div>
 
+          {mode !== "borrow" && (
+            <form
+              className="basket-field"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!/^\d{1,78}$/.test(loanIdInput)) return;
+                const id = BigInt(loanIdInput);
+                if (id > maxUint256) return;
+                setLookedUpLoanId(id);
+                setSelectedLoanId(id.toString());
+                clearInteractionError();
+              }}
+            >
+              <label>
+                <span>Find an open loan by ID</span>
+                <input
+                  inputMode="numeric"
+                  maxLength={78}
+                  value={loanIdInput}
+                  onChange={(event) => setLoanIdInput(event.target.value)}
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={
+                  pending || !/^\d{1,78}$/.test(loanIdInput) || BigInt(loanIdInput) > maxUint256
+                }
+              >
+                Find loan
+              </button>
+              {lookedUpLoanId !== undefined && !catalog.isFetching && !selectedLoan && (
+                <small role="status">This loan is unavailable for the selected action.</small>
+              )}
+            </form>
+          )}
+
           {mode === "borrow" ? (
             <BorrowFields
               catalog={catalog.data}
-              positionId={position?.positionId.toString() ?? ""}
               basketId={basket?.basketId.toString() ?? ""}
               sharesInput={sharesInput}
               shares={shares}
@@ -1152,11 +1239,6 @@ function LoansRuntime({
               utilizationPercent={borrowLiquidityUtilization}
               advanced={borrowLiquidityAdvanced}
               weights={borrowPoolWeights}
-              onPosition={(value) => {
-                setSelectedPositionId(value);
-                setSelectedBasketId("");
-                clearInteractionError();
-              }}
               onBasket={(value) => {
                 setSelectedBasketId(value);
                 clearInteractionError();
@@ -1181,6 +1263,7 @@ function LoansRuntime({
               loan={selectedLoan}
               mode={mode}
               extensionQuote={currentExtensionQuote}
+              recoveryQuote={currentRecoveryQuote}
               grossValues={grossValues}
               chainId={deploymentState.deployment.chainId}
               advanced={extensionAdvanced}
@@ -1206,8 +1289,8 @@ function LoansRuntime({
 
           {mode === "recover" && (
             <p className="dollar-warning">
-              Recovery is permissionless only after the one-hour grace period. It is not automatic,
-              and the caller receives no reward.
+              Anyone can submit recovery once the grace period ends. The share burn, unlocked
+              shares, and any caller payout are shown in the current quote.
             </p>
           )}
           {mode === "extend" &&
@@ -1253,22 +1336,19 @@ function LoanTrancheButton({
       onClick={onSelect}
     >
       <span className={`remaining-status is-${loan.timeline}`}>{loan.timeline}</span>
-      <strong>
-        Loan #{loan.loanId.toString()} · Position #{loan.positionId.toString()}
-      </strong>
+      <strong>Loan #{loan.loanId.toString()}</strong>
       <small>
         Basket #{loan.basket.basketId.toString()} · {loan.basket.symbol}
-        {!loan.walletOwned ? " · Public recovery queue" : ""}
+        {!loan.walletOwned ? " · Other borrower" : ""}
       </small>
       <span className="loan-time">Matures {displayDate(loan.maturity, locale)}</span>
-      <small>Recovery strictly after {displayDate(loan.maturity + 3_600n, locale)}</small>
+      <small>Recovery strictly after {displayDate(loan.recoverableAt, locale)}</small>
     </button>
   );
 }
 
 function BorrowFields({
   catalog,
-  positionId,
   basketId,
   sharesInput,
   shares,
@@ -1282,7 +1362,6 @@ function BorrowFields({
   utilizationPercent,
   advanced,
   weights,
-  onPosition,
   onBasket,
   onShares,
   onDestination,
@@ -1291,7 +1370,6 @@ function BorrowFields({
   onPoolWeight,
 }: {
   catalog: Awaited<ReturnType<typeof loadLoanCatalog>> | undefined;
-  positionId: string;
   basketId: string;
   sharesInput: string;
   shares: bigint;
@@ -1300,12 +1378,11 @@ function BorrowFields({
   quote: BorrowQuote | undefined;
   destination: BorrowDestination;
   liquidityAvailable: boolean;
-  liquidityPools: readonly CanonicalPoolRecord[];
+  liquidityPools: readonly BorrowLiquidityPool[];
   liquidityPlan: BorrowLiquidityPlan | null;
   utilizationPercent: number;
   advanced: boolean;
   weights: Readonly<Record<string, number>>;
-  onPosition: (value: string) => void;
   onBasket: (value: string) => void;
   onShares: (value: string) => void;
   onDestination: (value: BorrowDestination) => void;
@@ -1313,10 +1390,7 @@ function BorrowFields({
   onAdvanced: (value: boolean) => void;
   onPoolWeight: (poolId: string, value: number) => void;
 }) {
-  const position = catalog?.positions.find((item) => item.positionId.toString() === positionId);
-  const collateral =
-    position?.collateral.find((item) => item.basket.basketId.toString() === basketId) ??
-    position?.collateral[0];
+  const basket = catalog?.baskets.find((item) => item.basketId.toString() === basketId);
   return (
     <>
       <label className="basket-field">
@@ -1338,26 +1412,11 @@ function BorrowFields({
       </label>
       <div className="remaining-form-grid">
         <label className="basket-field">
-          <span>Account</span>
-          <select value={positionId} onChange={(event) => onPosition(event.target.value)}>
-            {(catalog?.positions ?? [])
-              .filter((item) => item.collateral.length > 0)
-              .map((item) => (
-                <option key={item.positionId.toString()} value={item.positionId.toString()}>
-                  #{item.positionId.toString()}
-                </option>
-              ))}
-          </select>
-        </label>
-        <label className="basket-field">
-          <span>Deposited basket collateral</span>
-          <select
-            value={collateral?.basket.basketId.toString() ?? ""}
-            onChange={(event) => onBasket(event.target.value)}
-          >
-            {(position?.collateral ?? []).map((item) => (
-              <option key={item.basket.basketId.toString()} value={item.basket.basketId.toString()}>
-                #{item.basket.basketId.toString()} · {item.basket.symbol}
+          <span>Wallet BasketToken</span>
+          <select value={basketId} onChange={(event) => onBasket(event.target.value)}>
+            {(catalog?.baskets ?? []).map((item) => (
+              <option key={item.basketId.toString()} value={item.basketId.toString()}>
+                #{item.basketId.toString()} · {item.symbol}
               </option>
             ))}
           </select>
@@ -1370,29 +1429,32 @@ function BorrowFields({
             onChange={(event) => onShares(event.target.value)}
             placeholder="0"
           />
-          <small>
-            Unlocked:{" "}
-            {collateral
-              ? `${displayAmount(
-                  collateral.depositedShares - collateral.lockedShares,
-                  collateral.basket.token.decimals
-                )} ${collateral.basket.symbol}`
-              : "—"}
-          </small>
-          {collateral && (
-            <AmountPercentageSlider
-              amount={shares}
-              maximum={collateral.depositedShares - collateral.lockedShares}
-              label="Use unlocked collateral"
-              onSelect={(percent) =>
-                onShares(
-                  displayAmount(
-                    applyPercent(collateral.depositedShares - collateral.lockedShares, percent),
-                    collateral.basket.token.decimals
+          {basket && (
+            <>
+              <small>
+                Spendable {displayAmount(basket.spendableBalance, basket.token.decimals)}{" "}
+                {basket.symbol}
+                {" · Locked "}
+                {displayAmount(
+                  basket.walletBalance - basket.spendableBalance,
+                  basket.token.decimals
+                )}{" "}
+                {basket.symbol}
+              </small>
+              <AmountPercentageSlider
+                amount={shares}
+                maximum={basket.spendableBalance}
+                label="Use spendable shares"
+                onSelect={(percent) =>
+                  onShares(
+                    displayAmount(
+                      applyPercent(basket.spendableBalance, percent),
+                      basket.token.decimals
+                    )
                   )
-                )
-              }
-            />
+                }
+              />
+            </>
           )}
         </label>
         <div className="basket-field">
@@ -1460,7 +1522,7 @@ function BorrowFields({
                       <span>
                         Deposit {displayAmount(allocation.assetAmount, allocation.asset.decimals)}{" "}
                         {allocation.asset.symbol} + {displayAmount(allocation.basketAmount, 18)}{" "}
-                        {collateral?.basket.symbol}
+                        {basket?.symbol}
                       </span>
                       <small>
                         Uses{" "}
@@ -1483,29 +1545,23 @@ function BorrowFields({
         <div>
           <dt>Origination fee</dt>
           <dd>
-            {quote && collateral
-              ? `${displayAmount(quote.feeShares, collateral.basket.token.decimals)} ${
-                  collateral.basket.symbol
-                }`
+            {quote && basket
+              ? `${displayAmount(quote.feeShares, basket.token.decimals)} ${basket.symbol}`
               : "Current quote required"}
           </dd>
         </div>
         <div>
           <dt>Locked collateral</dt>
           <dd>
-            {quote && collateral
-              ? `${displayAmount(quote.collateralShares, collateral.basket.token.decimals)} ${
-                  collateral.basket.symbol
-                }`
+            {quote && basket
+              ? `${displayAmount(quote.collateralShares, basket.token.decimals)} ${basket.symbol}`
               : "Current quote required"}
           </dd>
         </div>
         <div>
           <dt>Maturity</dt>
           <dd>
-            {collateral
-              ? `${Math.round(collateral.basket.loanDuration / 86_400)} days after confirmation`
-              : "—"}
+            {basket ? `${Math.round(basket.loanDuration / 86_400)} days after confirmation` : "—"}
           </dd>
         </div>
         <div>
@@ -1513,7 +1569,7 @@ function BorrowFields({
           <dd>Strictly 1 hour after maturity</dd>
         </div>
       </dl>
-      {quote && collateral && (
+      {quote && basket && (
         <div className="principal-vector" aria-label="Borrow principal vector">
           <div>
             <span>You receive</span>
@@ -1521,9 +1577,7 @@ function BorrowFields({
           </div>
           <ul>
             {quote.assets.map((asset, index) => {
-              const constituent = collateral.basket.constituents.find(
-                (item) => item.token.address === asset
-              );
+              const constituent = basket.constituents.find((item) => item.token.address === asset);
               return (
                 <li key={asset}>
                   <span>
@@ -1548,6 +1602,7 @@ function LoanDetails({
   loan,
   mode,
   extensionQuote,
+  recoveryQuote,
   grossValues,
   chainId,
   advanced,
@@ -1559,6 +1614,7 @@ function LoanDetails({
   loan: LoanRecord;
   mode: Exclude<LoanMode, "borrow">;
   extensionQuote: ExtensionQuote | undefined;
+  recoveryQuote: RecoveryQuote | undefined;
   grossValues: readonly string[];
   chainId: number;
   advanced: boolean;
@@ -1571,16 +1627,42 @@ function LoanDetails({
   return (
     <>
       <div className="loan-detail-meta">
-        <AddressDisplay
-          address={loan.positionOwner}
-          chainId={chainId}
-          label={`Position #${loan.positionId.toString()} owner`}
-        />
+        <AddressDisplay address={loan.borrower} chainId={chainId} label="Borrower" />
         <p>
           Matures {displayDate(loan.maturity, locale)} · Recovery strictly after{" "}
-          {displayDate(loan.maturity + 3_600n, locale)}
+          {displayDate(loan.recoverableAt, locale)}
         </p>
       </div>
+      {mode === "recover" && recoveryQuote && (
+        <dl className="remaining-quote">
+          <div>
+            <dt>Shares burned</dt>
+            <dd>
+              {displayAmount(recoveryQuote.burnShares, loan.basket.token.decimals)}{" "}
+              {loan.basket.symbol}
+            </dd>
+          </div>
+          <div>
+            <dt>Shares unlocked to borrower</dt>
+            <dd>
+              {displayAmount(recoveryQuote.unlockedShares, loan.basket.token.decimals)}{" "}
+              {loan.basket.symbol}
+            </dd>
+          </div>
+          {recoveryQuote.assets.map((asset, index) => {
+            const token = loan.assets.find((item) => item.token.address === asset)?.token;
+            const amount = recoveryQuote.callerAmounts[index];
+            return token && amount > 0n ? (
+              <div key={asset}>
+                <dt>Recovery payout to caller</dt>
+                <dd>
+                  {displayAmount(amount, token.decimals)} {token.symbol}
+                </dd>
+              </div>
+            ) : null;
+          })}
+        </dl>
+      )}
       <dl className="remaining-quote">
         <div>
           <dt>Collateral shares</dt>
@@ -1621,6 +1703,9 @@ function LoanDetails({
                     ? displayAmount(asset.principal, asset.token.decimals)
                     : asset.principal.toString()}
                 </strong>
+              )}
+              {mode === "repay" && asset.repaymentAmount < asset.principal && (
+                <small>Impaired asset · no payment required</small>
               )}
               {mode === "extend" && extensionQuote && (
                 <small>

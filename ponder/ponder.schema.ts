@@ -6,13 +6,16 @@ export const activeLoan = onchainTable(
     key: table.text().primaryKey(),
     deploymentId: table.text().notNull(),
     id: table.bigint().notNull(),
-    positionId: table.bigint().notNull(),
+    borrower: table.hex().notNull(),
     basketId: table.bigint().notNull(),
     maturity: table.bigint().notNull(),
     recoverableAt: table.bigint().notNull(),
     updatedAtBlock: table.bigint().notNull(),
   }),
-  (table) => ({ recoverable: index().on(table.deploymentId, table.recoverableAt, table.id) })
+  (table) => ({
+    borrower: index().on(table.deploymentId, table.borrower, table.id),
+    recoverable: index().on(table.deploymentId, table.recoverableAt, table.id),
+  })
 );
 
 export const activeGenesisCredit = onchainTable(

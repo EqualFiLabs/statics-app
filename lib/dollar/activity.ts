@@ -55,6 +55,7 @@ export type DollarActivityKind =
   | "claim-rewards"
   | "accrue-genesis-rewards"
   | "claim-basket-rewards"
+  | "basket-reward-claim-preference"
   | "transfer-nft"
   | "create-basket"
   | "approve-lp-token"

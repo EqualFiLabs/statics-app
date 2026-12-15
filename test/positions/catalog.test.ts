@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { Address, PublicClient } from "viem";
 import { describe, expect, it, vi } from "vitest";
+import { staticsPositionMarketAbi } from "@statics-protocol/sdk";
 
 import type { DollarDeployment } from "@/lib/dollar/deployment";
 
@@ -40,7 +41,7 @@ describe("PositionNFT catalog discovery", () => {
       getContractEvents: vi.fn(),
       getBlockNumber: vi.fn().mockResolvedValue(50n),
       getBlock: vi.fn().mockResolvedValue({ number: 50n, timestamp: 1_000n }),
-      readContract: vi.fn().mockImplementation(({ functionName, args }) => {
+      readContract: vi.fn().mockImplementation(({ abi, functionName, args }) => {
         if (functionName === "balanceOf" || functionName === "positionCount") {
           return Promise.resolve(2n);
         }
@@ -57,9 +58,11 @@ describe("PositionNFT catalog discovery", () => {
         }
         if (functionName === "isPositionClosable") return Promise.resolve(true);
         if (functionName === "stakePosition") {
+          expect(abi).toBe(staticsPositionMarketAbi);
           return Promise.resolve({
-            stakedBalance: 0n,
-            claimAssetCount: 0n,
+            stakedBalance: args?.[0] === 1n ? 120n : 0n,
+            rewardMultiplierBps: 12_345,
+            claimAssetCount: args?.[0] === 1n ? 4n : 0n,
             optedInAssetCount: args?.[0] === 1n ? 1n : 0n,
           });
         }
@@ -69,9 +72,7 @@ describe("PositionNFT catalog discovery", () => {
         if (functionName === "linkedGenesis") return Promise.resolve(0n);
         if (functionName === "positionPortfolioCounts") {
           return Promise.resolve({
-            basketCount: 0n,
-            loanCount: 0n,
-            liquidityPositionCount: 0n,
+            morphoMarketCount: 0n,
             globalRewardAssetCount: args?.[0] === 1n ? 1n : 0n,
             riskSeriesCount: 0n,
           });
@@ -110,6 +111,8 @@ describe("PositionNFT catalog discovery", () => {
     const firstPosition = catalog.positions.find((position) => position.positionId === 1n);
     expect(firstPosition?.selectedRewardAssets).toEqual([dollar]);
     expect(firstPosition?.stateNonce).toBe(3n);
+    expect(firstPosition?.stakedBalance).toBe(120n);
+    expect(firstPosition?.claimAssetCount).toBe(4n);
     expect(firstPosition?.closable).toBe(true);
     expect(firstPosition?.rewards).toEqual([
       expect.objectContaining({
@@ -140,6 +143,7 @@ describe("PositionNFT catalog discovery", () => {
         if (functionName === "stakePosition") {
           return Promise.resolve({
             stakedBalance: 10n,
+            rewardMultiplierBps: 11_500,
             claimAssetCount: 0n,
             optedInAssetCount: 1n,
           });
@@ -148,9 +152,7 @@ describe("PositionNFT catalog discovery", () => {
         if (functionName === "linkedGenesis") return Promise.resolve(0n);
         if (functionName === "positionPortfolioCounts") {
           return Promise.resolve({
-            basketCount: 0n,
-            loanCount: 0n,
-            liquidityPositionCount: 0n,
+            morphoMarketCount: 0n,
             globalRewardAssetCount: 1n,
             riskSeriesCount: 0n,
           });

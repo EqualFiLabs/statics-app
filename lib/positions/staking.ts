@@ -22,7 +22,7 @@
 
 import { getAddress, type Address, type PublicClient } from "viem";
 
-import { staticsAbi } from "@statics-protocol/sdk";
+import { staticsAbi, staticsPositionMarketAbi } from "@statics-protocol/sdk";
 
 import type { TokenMetadata } from "@/lib/baskets/baskets";
 import type { DollarDeployment } from "@/lib/dollar/deployment";
@@ -69,7 +69,7 @@ export async function loadStakingSnapshot(
     publicClient.readContract({
       account: wallet,
       address: deployment.contracts.diamond,
-      abi: staticsAbi,
+      abi: staticsPositionMarketAbi,
       functionName: "stakePosition",
       args: [positionId],
     }),
@@ -78,17 +78,17 @@ export async function loadStakingSnapshot(
         const selection = await publicClient.readContract({
           account: wallet,
           address: deployment.contracts.diamond,
-          abi: staticsAbi,
+          abi: staticsPositionMarketAbi,
           functionName: "rewardSelection",
           args: [positionId, getAddress(token.address)],
         });
         return {
           token,
           selected: selection.selected,
-          actualEligibleStake: selection.actualEligibleStake,
-          actualPendingStake: selection.actualPendingStake,
-          effectiveEligibleWeight: selection.effectiveEligibleWeight,
-          effectivePendingWeight: selection.effectivePendingWeight,
+          actualEligibleStake: selection.eligibleStake,
+          actualPendingStake: selection.pendingStake,
+          effectiveEligibleWeight: selection.eligibleWeight,
+          effectivePendingWeight: selection.pendingWeight,
           eligibleAt: BigInt(selection.eligibleAt),
         } satisfies RewardSelection;
       })

@@ -4,12 +4,13 @@ import { getAddress, parseAbi, zeroAddress, zeroHash } from "viem";
 import {
   genesisActivationRegistryAbi,
   genesisLaunchDistributorAbi,
-  staticsAbi as legacyStaticsAbi,
+  staticsAbi,
   staticsFeeReceiverAbi,
   staticsGenesisAbi,
   v4PositionManagerReadAbi,
 } from "@statics-protocol/sdk";
 
+import { staticsWalletCreditAbi } from "@statics-protocol/sdk/basket-wallet";
 import { staticsGenesisCreditAbi } from "@statics-protocol/sdk/genesis-credit";
 import {
   staticsAbi as phaseOneStaticsAbi,
@@ -109,7 +110,19 @@ export default createConfig({
   contracts: activeContracts({
     Statics: {
       chain: "active",
-      abi: uniqueAbi([...legacyStaticsAbi, ...basketConversionEventsAbi]),
+      abi: uniqueAbi([
+        ...staticsAbi.filter(
+          (item) =>
+            item.type === "event" &&
+            (item.name === "BasketLaunched" ||
+              item.name === "GenesisActivated" ||
+              item.name === "GenesisLinked" ||
+              item.name === "GenesisUnlinked" ||
+              item.name === "GenesisActivationReset")
+        ),
+        ...staticsWalletCreditAbi,
+        ...basketConversionEventsAbi,
+      ]),
       address: staticsAddress ?? zeroAddress,
       startBlock: optionalStartBlock("PONDER_STATICS_START_BLOCK", deploymentStartBlock),
     },

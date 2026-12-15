@@ -20,12 +20,10 @@ import {
   basketTokenAbi,
   buildClosePositionCall,
   buildCheckpointRewardAssetsCall,
-  buildDepositBasketCollateralCall,
   buildOptInRewardAssetsCall,
   buildOptOutRewardAssetsCall,
   buildStakeCall,
   buildUnstakeCall,
-  buildWithdrawBasketCollateralCall,
 } from "@statics-protocol/sdk";
 
 import { verifyDollarDeployment } from "@/lib/dollar/deployment";
@@ -34,7 +32,6 @@ import {
   describePositionError,
   loadConfirmedRewardSelections,
   loadPositionCatalog,
-  unlockedCollateral,
   validateCustomRewardAsset,
   type RewardCandidate,
 } from "@/lib/positions/positions";
@@ -44,7 +41,6 @@ import { MAX_ERC20_ALLOWANCE } from "@/lib/protocol/approvals";
 import { useWalletState } from "@/providers/wallet-context";
 import { AddressDisplay } from "@/components/protocol/AddressDisplay";
 import { AmountPercentageSlider } from "@/components/protocol/PercentageSlider";
-import { PositionCollateralSummary } from "@/components/positions/PositionCollateralSummary";
 import { RewardSelectionEditor } from "@/components/positions/RewardSelectionEditor";
 import { EmptyState, SurfaceEmptyState, UnconfiguredSurface } from "@/components/common/EmptyState";
 import {
@@ -63,8 +59,6 @@ import {
   rewardSelectionChanges,
   toggleRewardSelection,
 } from "@/lib/positions/staking";
-
-type CollateralMode = "deposit" | "withdraw";
 
 type RewardSelectionDraft = Readonly<{
   key: string;
@@ -118,9 +112,6 @@ function PositionDetailRuntime({ positionId }: { positionId: bigint }) {
     walletState.status === "ready" && walletState.address ? getAddress(walletState.address) : null;
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [collateralMode, setCollateralMode] = useState<CollateralMode>("deposit");
-  const [basketIdInput, setBasketIdInput] = useState("0");
-  const [collateralAmountInput, setCollateralAmountInput] = useState("");
   const [stakeMode, setStakeMode] = useState<"stake" | "unstake">("stake");
   const [stakeAmountInput, setStakeAmountInput] = useState("");
   const [customRewardAddress, setCustomRewardAddress] = useState("");
@@ -167,26 +158,10 @@ function PositionDetailRuntime({ positionId }: { positionId: bigint }) {
     }
     return candidates.sort((left, right) => left.token.symbol.localeCompare(right.token.symbol));
   }, [activeRewardDraft?.customCandidates, catalog.data?.rewardCandidates]);
-  const basket = catalog.data?.baskets.find(
-    (candidate) => candidate.basketId.toString() === basketIdInput
-  );
-  const existingCollateral = position?.collateral.find(
-    (item) => item.basket.basketId === basket?.basketId
-  );
-  const collateralAvailable =
-    collateralMode === "deposit"
-      ? (basket?.walletBalance ?? 0n)
-      : existingCollateral
-        ? unlockedCollateral(existingCollateral)
-        : 0n;
   const stakingAvailable =
     stakeMode === "stake"
       ? (catalog.data?.stakingTokenBalance ?? 0n)
       : (position?.stakedBalance ?? 0n);
-  const collateralAmount = useMemo(
-    () => parseAmount(collateralAmountInput, 18, locale),
-    [collateralAmountInput, locale]
-  );
   const stakeAmount = useMemo(
     () => parseAmount(stakeAmountInput, catalog.data?.stakingToken.decimals ?? 18, locale),
     [stakeAmountInput, catalog.data?.stakingToken.decimals, locale]
@@ -261,76 +236,6 @@ function PositionDetailRuntime({ positionId }: { positionId: bigint }) {
       receipt.blockNumber
     );
     queryClient.setQueryData(catalogQueryKey, confirmedCatalog);
-  };
-
-  const executeCollateralAction = async () => {
-    if (
-      !position ||
-      !basket ||
-      !catalog.data ||
-      collateralAmount <= 0n ||
-      deploymentState.status !== "configured" ||
-      !publicClient ||
-      !wallet
-    ) {
-      throw new Error("Choose a basket and enter a valid share amount.");
-    }
-    const amountLabel = `${collateralAmountInput} ${basket.symbol}`;
-    const diamond = deploymentState.deployment.contracts.diamond;
-
-    if (collateralMode === "deposit") {
-      if (basket.walletBalance < collateralAmount) {
-        throw new Error("The wallet does not hold enough BasketToken.");
-      }
-      const allowance = catalog.data.basketTokenAllowances[basket.basketId.toString()] ?? 0n;
-      if (allowance < collateralAmount) {
-        await sendTransaction({
-          kind: "approve-basket-token",
-          label: `Approve ${basket.symbol}`,
-          amount: amountLabel,
-          to: basket.token.address,
-          data: encodeFunctionData({
-            abi: basketTokenAbi,
-            functionName: "approve",
-            args: [diamond, MAX_ERC20_ALLOWANCE],
-          }),
-        });
-      }
-      await sendTransaction({
-        kind: "deposit-basket-collateral",
-        label: `Deposit ${basket.symbol} collateral`,
-        amount: amountLabel,
-        to: diamond,
-        data: buildDepositBasketCollateralCall(
-          position.positionId,
-          basket.basketId,
-          collateralAmount
-        ),
-      });
-      setCollateralAmountInput("");
-      return;
-    }
-
-    if (!existingCollateral || unlockedCollateral(existingCollateral) < collateralAmount) {
-      throw new Error("The position does not have enough unlocked basket collateral.");
-    }
-    if (catalog.data.currentBlock < existingCollateral.withdrawableAfterBlock) {
-      throw new Error("Basket collateral becomes removable in the next block.");
-    }
-
-    await sendTransaction({
-      kind: "withdraw-basket-collateral",
-      label: `Withdraw ${basket.symbol} collateral`,
-      amount: amountLabel,
-      to: diamond,
-      data: buildWithdrawBasketCollateralCall(
-        position.positionId,
-        basket.basketId,
-        collateralAmount,
-        wallet
-      ),
-    });
-    setCollateralAmountInput("");
   };
 
   const executeStakeAction = async () => {
@@ -565,10 +470,6 @@ function PositionDetailRuntime({ positionId }: { positionId: bigint }) {
             <dd>{position.activeLegCount.toString()}</dd>
           </div>
           <div>
-            <dt>{t("basketLegs")}</dt>
-            <dd>{position.collateral.length}</dd>
-          </div>
-          <div>
             <dt>{t("rewardAssets")}</dt>
             <dd>
               {position.selectedRewardAssets.length}/{catalog.data.maximumRewardAssets.toString()}
@@ -587,106 +488,7 @@ function PositionDetailRuntime({ positionId }: { positionId: bigint }) {
 
       <p className="dollar-warning">{t("transferWarning")}</p>
 
-      <PositionCollateralSummary
-        collateral={position.collateral}
-        currentBlock={catalog.data.currentBlock}
-      />
-
       <div className="position-detail-grid">
-        <section className="position-panel">
-          <p className="dapp-section-label">{t("basketCollateral")}</p>
-          <h3>{t("manageCollateral")}</h3>
-          <div className="dollar-tabs" aria-label={t("collateralAction")}>
-            {(["deposit", "withdraw"] as const).map((mode) => (
-              <button
-                type="button"
-                key={mode}
-                className={collateralMode === mode ? "active" : undefined}
-                onClick={() => {
-                  setCollateralMode(mode);
-                  setActionError(null);
-                }}
-                disabled={pendingAction !== null}
-              >
-                {mode === "deposit" ? t("deposit") : t("withdraw")}
-              </button>
-            ))}
-          </div>
-          <label className="basket-field">
-            <span>{t("basket")}</span>
-            <select
-              value={basketIdInput}
-              onChange={(event) => setBasketIdInput(event.target.value)}
-              disabled={pendingAction !== null}
-            >
-              {catalog.data.baskets.map((item) => (
-                <option key={item.basketId.toString()} value={item.basketId.toString()}>
-                  #{item.basketId.toString()} · {item.symbol}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="basket-field">
-            <span>{basket?.symbol || "BasketToken"} shares</span>
-            <input
-              value={collateralAmountInput}
-              onChange={(event) => {
-                setCollateralAmountInput(event.target.value);
-                setActionError(null);
-              }}
-              inputMode="decimal"
-              placeholder="0.00"
-              disabled={pendingAction !== null}
-            />
-            <small>
-              Wallet: {basket ? displayAmount(basket.walletBalance) : "0"} · Position unlocked:{" "}
-              {existingCollateral ? displayAmount(unlockedCollateral(existingCollateral)) : "0"}
-            </small>
-            {basket && (
-              <AmountPercentageSlider
-                amount={collateralAmount}
-                maximum={collateralAvailable}
-                disabled={pendingAction !== null}
-                label={t("amountShortcuts")}
-                onSelect={(percent) => {
-                  setCollateralAmountInput(
-                    formatUnits(applyPercent(collateralAvailable, percent), basket.token.decimals)
-                  );
-                  setActionError(null);
-                }}
-              />
-            )}
-          </label>
-          <button
-            className="dollar-submit"
-            type="button"
-            disabled={pendingAction !== null || collateralAmount <= 0n || !basket}
-            onClick={() => void runAction(`collateral-${collateralMode}`, executeCollateralAction)}
-          >
-            {pendingAction === `collateral-${collateralMode}`
-              ? t("waiting")
-              : collateralMode === "deposit"
-                ? t("approveDeposit")
-                : t("withdrawBasket")}
-          </button>
-          {basket && (
-            <div className="position-action-links">
-              <Link
-                className="dollar-primary-link"
-                href={`/app/baskets/${basket.basketId.toString()}?action=mint&positionId=${position.positionId.toString()}`}
-              >
-                {t("mintInto", { symbol: basket.symbol })} →
-              </Link>
-              <Link
-                className="dollar-primary-link"
-                href={`/app/baskets/${basket.basketId.toString()}?action=redeem&positionId=${position.positionId.toString()}`}
-              >
-                {t("redeemFrom", { symbol: basket.symbol })} →
-              </Link>
-            </div>
-          )}
-        </section>
-
         <section className="position-panel">
           <p className="dapp-section-label">{t("globalStaking")}</p>
           <h3>{t("stakeToken", { symbol: catalog.data.stakingToken.symbol })}</h3>

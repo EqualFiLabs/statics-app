@@ -1,9 +1,7 @@
 import { ponder } from "ponder:registry";
 import { eq } from "ponder";
-import {
-  genesisActivationRegistryAbi,
-  staticsAbi as legacyStaticsAbi,
-} from "@statics-protocol/sdk";
+import { genesisActivationRegistryAbi } from "@statics-protocol/sdk";
+import { staticsWalletCreditAbi } from "@statics-protocol/sdk/basket-wallet";
 import { staticsGenesisCreditAbi } from "@statics-protocol/sdk/genesis-credit";
 import {
   staticsAbi as phaseOneStaticsAbi,
@@ -158,7 +156,7 @@ onStatics("Statics:LoanOriginated", async ({ event, context }) => {
   const maturity = BigInt(event.args.maturity);
   const recoveryGracePeriod = await context.client.readContract({
     address: event.log.address,
-    abi: legacyStaticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "recoveryGracePeriod",
     blockNumber: event.block.number,
   });
@@ -166,7 +164,7 @@ onStatics("Statics:LoanOriginated", async ({ event, context }) => {
     key: entityKey(event.args.loanId),
     deploymentId,
     id: event.args.loanId,
-    positionId: event.args.positionId,
+    borrower: event.args.borrower,
     basketId: event.args.basketId,
     maturity,
     recoverableAt: maturity + recoveryGracePeriod,
@@ -178,7 +176,7 @@ onStatics("Statics:LoanExtended", async ({ event, context }) => {
   const maturity = BigInt(event.args.maturity);
   const recoveryGracePeriod = await context.client.readContract({
     address: event.log.address,
-    abi: legacyStaticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "recoveryGracePeriod",
     blockNumber: event.block.number,
   });

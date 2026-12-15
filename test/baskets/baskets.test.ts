@@ -2,15 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   deriveBasketActionAvailability,
+  describeBasketError,
   loadBasketCatalog,
   maximumWithSlippage,
   minimumWithSlippage,
   parseSlippageBps,
-  validateBasketCollateralSimulation,
   validateBasketSimulation,
 } from "@/lib/baskets/baskets";
 import { BasketStatus, staticsAbi } from "@statics-protocol/sdk";
-import { encodeFunctionResult, type Address, type PublicClient } from "viem";
+import { staticsBasketWalletTokenAbi } from "@statics-protocol/sdk/basket-wallet";
+import {
+  ContractFunctionRevertedError,
+  encodeErrorResult,
+  encodeFunctionResult,
+  type Address,
+  type PublicClient,
+} from "viem";
 import type { DollarDeployment } from "@/lib/dollar/deployment";
 
 const constituent = (walletBalance: bigint, allowance: bigint) => ({
@@ -23,6 +30,22 @@ const asset = "0x0000000000000000000000000000000000000030";
 const hash = `0x${"11".repeat(32)}` as const;
 
 describe("basket action safety", () => {
+  it("reports a wallet share lock that changed before redemption", () => {
+    const data = encodeErrorResult({
+      abi: staticsBasketWalletTokenAbi,
+      errorName: "InsufficientSpendableBalance",
+      args: [basketToken, 8n, 4n],
+    });
+    const error = new ContractFunctionRevertedError({
+      abi: staticsAbi,
+      data,
+      functionName: "redeem",
+    });
+    expect(describeBasketError(error)).toBe(
+      "This wallet no longer has enough spendable BasketToken shares. (InsufficientSpendableBalance)"
+    );
+  });
+
   it("applies rounded receiver and caller bounds", () => {
     expect(maximumWithSlippage(101n, 50)).toBe(102n);
     expect(minimumWithSlippage(101n, 50)).toBe(100n);
@@ -38,6 +61,7 @@ describe("basket action safety", () => {
       quoteState: "ready",
       slippageBps: 50,
       walletBalance: 0n,
+      spendableBalance: 0n,
       constituents: [constituent(200n, 200n), constituent(300n, 0n)],
       quoteAmounts: [100n, 200n],
     });
@@ -57,6 +81,7 @@ describe("basket action safety", () => {
         quoteState: "ready",
         slippageBps: 50,
         walletBalance: 0n,
+        spendableBalance: 0n,
         constituents: [constituent(200n, 200n)],
         quoteAmounts: [100n],
       })
@@ -72,6 +97,7 @@ describe("basket action safety", () => {
         quoteState: "ready",
         slippageBps: 50,
         walletBalance: 1n,
+        spendableBalance: 1n,
         constituents: [],
         quoteAmounts: [100n],
       })
@@ -89,39 +115,42 @@ describe("basket action safety", () => {
     );
   });
 
-  it("accepts an auto-deposited mint that creates its own position", () => {
-    const result = encodeFunctionResult({
-      abi: staticsAbi,
-      functionName: "createAndMintBasketCollateral",
-      result: [7n, [100n, 200n]],
+  it("blocks locked shares and accepts exactly the spendable wallet balance", () => {
+    const input = {
+      mode: "redeem",
+      status: BasketStatus.Active,
+      quoteState: "ready",
+      slippageBps: 50,
+      walletBalance: 10n,
+      spendableBalance: 3n,
+      constituents: [],
+      quoteAmounts: [10n],
+    } as const;
+    expect(deriveBasketActionAvailability({ ...input, amount: 4n })).toMatchObject({
+      kind: "blocked",
+      executable: false,
     });
-    expect(validateBasketCollateralSimulation("createAndMintBasketCollateral", result, 2)).toEqual([
-      100n,
-      200n,
-    ]);
+    expect(deriveBasketActionAvailability({ ...input, amount: 3n })).toMatchObject({
+      kind: "execute",
+      executable: true,
+    });
   });
 
-  it("rejects an auto-deposited mint that returns no position", () => {
-    // A zero position id would mean the shares were minted with nowhere to
-    // accrue rewards, which is the whole point of depositing them.
-    const result = encodeFunctionResult({
-      abi: staticsAbi,
-      functionName: "createAndMintBasketCollateral",
-      result: [0n, [100n]],
-    });
-    expect(() =>
-      validateBasketCollateralSimulation("createAndMintBasketCollateral", result, 1)
-    ).toThrow("invalid position");
-  });
-
-  it("holds a deposit into an existing position to the same bar as a plain mint", () => {
-    const result = encodeFunctionResult({
-      abi: staticsAbi,
-      functionName: "mintBasketCollateral",
-      result: [0n],
-    });
-    expect(() => validateBasketCollateralSimulation("mintBasketCollateral", result, 1)).toThrow(
-      "invalid underlying amounts"
+  it("accepts zero outputs only for marked impaired constituents", () => {
+    const input = {
+      mode: "redeem",
+      amount: 1n,
+      status: BasketStatus.ExitOnly,
+      quoteState: "ready",
+      slippageBps: 50,
+      walletBalance: 1n,
+      spendableBalance: 1n,
+      constituents: [],
+      quoteAmounts: [10n, 0n],
+    } as const;
+    expect(deriveBasketActionAvailability(input).kind).toBe("blocked");
+    expect(deriveBasketActionAvailability({ ...input, impairedLegs: [false, true] }).kind).toBe(
+      "execute"
     );
   });
 
@@ -191,6 +220,7 @@ describe("basket action safety", () => {
           return 18;
         }
         if (functionName === "totalSupply") return 10n;
+        if (functionName === "isBasketAssetImpaired") return false;
         if (functionName === "vaultBalance") return 5n;
         throw new Error(`Unexpected read ${functionName}`);
       },
