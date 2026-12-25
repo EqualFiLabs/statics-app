@@ -14,32 +14,16 @@ describe("basket action ownership", () => {
     const basketDetail = read("components/baskets/BasketDetailPage.tsx");
     const positionDetail = read("components/positions/PositionDetailPage.tsx");
 
-    expect(basketDetail).toContain("buildMintCall");
-    expect(basketDetail).toContain("buildMintBasketCollateralCall");
-    expect(basketDetail).toContain("buildCreateAndMintBasketCollateralCall");
-    expect(basketDetail).toContain("buildRedeemCall");
-    expect(basketDetail).toContain("buildRedeemBasketCollateralCall");
-
+    expect(basketDetail).toContain("buildMintCall(basketId, amount, wallet, bounds)");
+    expect(basketDetail).toContain("buildRedeemCall(basketId, amount, wallet, bounds)");
+    expect(basketDetail).toContain("currentBasket.spendableBalance < amount");
     expect(positionDetail).not.toContain("buildMintCall");
-    expect(positionDetail).not.toContain("buildMintBasketCollateralCall");
     expect(positionDetail).not.toContain("buildRedeemCall");
-    expect(positionDetail).not.toContain("buildRedeemBasketCollateralCall");
   });
 
-  it("links position conversion intents back to the canonical Basket surface", () => {
-    const positionDetail = read("components/positions/PositionDetailPage.tsx");
-
-    expect(positionDetail).toContain("?action=mint&positionId=");
-    expect(positionDetail).toContain("?action=redeem&positionId=");
-  });
-
-  it("describes basket creation as minting in transaction activity", () => {
+  it("describes basket creation as minting to the wallet in transaction activity", () => {
     const basketDetail = read("components/baskets/BasketDetailPage.tsx");
-
     expect(basketDetail).toContain("`Mint ${basket.symbol}`");
-    expect(basketDetail).toContain("`Mint and deposit ${basket.symbol}`");
-    expect(basketDetail).not.toContain("`Buy ${basket.symbol}`");
-    expect(basketDetail).not.toContain("`Buy and deposit ${basket.symbol}`");
   });
 
   it("refreshes the balance-bearing basket catalog after a swap", () => {

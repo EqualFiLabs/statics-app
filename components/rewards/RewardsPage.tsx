@@ -19,7 +19,6 @@ import { useTranslations } from "next-intl";
 import {
   basketTokenAbi,
   buildClaimRewardsCall,
-  buildClaimBasketRewardsCall,
   buildCheckpointRewardAssetsCall,
   buildCreateAndStakeCall,
   buildStakeCall,
@@ -31,7 +30,7 @@ import {
   ProtocolActionScope,
   useProtocolSurface,
 } from "@/components/protocol/ProtocolAvailability";
-import { loadBasketRewardSummary, type BasketRewardEntry } from "@/lib/baskets/rewards";
+import { BasketWalletRewards } from "@/components/rewards/BasketWalletRewards";
 import { StakeMaturity } from "@/components/rewards/StakeMaturity";
 import { ProtocolRevenueCard } from "@/components/rewards/ProtocolRevenueCard";
 import {
@@ -82,12 +81,21 @@ export function RewardsPage({
   const { active } = useDeployment();
   if (active.phaseOne) {
     return (
-      <PhaseOneRewards
-        key={`${active.phaseOne.descriptor.deploymentId}:${wallet.address}`}
-        deployment={active.phaseOne}
-        initialPositionId={initialPositionId}
-        view={earnView}
-      />
+      <>
+        {earnView === "overview" && active.protocol && (
+          <ProtocolActionScope>
+            <BasketWalletRewards
+              key={`${active.protocol.protocol.protocolCommit}:${wallet.address}`}
+            />
+          </ProtocolActionScope>
+        )}
+        <PhaseOneRewards
+          key={`${active.phaseOne.descriptor.deploymentId}:${wallet.address}`}
+          deployment={active.phaseOne}
+          initialPositionId={initialPositionId}
+          view={earnView}
+        />
+      </>
     );
   }
   if (earnView !== "overview") return <UnsupportedEarnFeature />;
@@ -121,7 +129,6 @@ function RewardsRuntime({ initialPositionId }: { initialPositionId: bigint | nul
   const [amountInput, setAmountInput] = useState("");
   const [stakePositionOverride, setStakePositionOverride] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [claimingBasketKey, setClaimingBasketKey] = useState<string | null>(null);
   const [claimingPositionId, setClaimingPositionId] = useState<bigint | null>(null);
   const [claimSelections, setClaimSelections] = useState<Record<string, readonly `0x${string}`[]>>(
     {}
@@ -190,34 +197,6 @@ function RewardsRuntime({ initialPositionId }: { initialPositionId: bigint | nul
     },
   });
 
-  // What deposited baskets have earned, in the assets they hold. Separate from
-  // the Statics staking rewards below: a deposited basket earns without the
-  // Statics token being staked at all, and the two claim through different
-  // calls. Keyed off the loaded positions so it refetches when they change.
-  const basketRewards = useQuery({
-    queryKey: [
-      "basket-rewards",
-      wallet,
-      (catalog.data?.positions ?? [])
-        .map((position) => `${position.positionId}:${position.collateral.length}`)
-        .join(","),
-    ],
-    enabled:
-      protocol.available &&
-      deploymentState.status === "configured" &&
-      Boolean(publicClient) &&
-      Boolean(catalog.data),
-    queryFn: () => {
-      if (!publicClient || deploymentState.status !== "configured" || !catalog.data) {
-        throw new Error("No verified Statics deployment is configured.");
-      }
-      return loadBasketRewardSummary(
-        publicClient,
-        deploymentState.deployment,
-        catalog.data.positions
-      );
-    },
-  });
   const amount = parseAmount(amountInput, catalog.data?.stakingToken.decimals ?? 18, locale);
   const ownedPositionIds = catalog.data?.positions.map((position) => position.positionId) ?? [];
   const requestedStakePosition =
@@ -450,64 +429,6 @@ function RewardsRuntime({ initialPositionId }: { initialPositionId: bigint | nul
     }
   };
 
-  const claimBasketRewards = async (entry: BasketRewardEntry) => {
-    if (!wallet || !publicClient || !walletClient.data || deploymentState.status !== "configured") {
-      return;
-    }
-    const key = `${entry.positionId}:${entry.basketId}`;
-    setClaimingBasketKey(key);
-    setActionError(null);
-    try {
-      const expected = entry.amounts.filter((item) => item.amount > 0n);
-      await executeProtocolTransaction({
-        publicClient,
-        wallet,
-        chainId: deploymentState.deployment.chainId,
-        kind: "claim-basket-rewards",
-        label: `Claim ${entry.basketSymbol} rewards`,
-        amount: expected
-          .map((item) => `${displayAmount(item.amount, item.token.decimals)} ${item.token.symbol}`)
-          .join(" + "),
-        to: deploymentState.deployment.contracts.diamond,
-        data: buildClaimBasketRewardsCall(entry.positionId, entry.basketId, wallet),
-        sendTransaction: walletState.sendEvmTransaction,
-        describeError: describePositionError,
-        validateSimulation: (result) => {
-          if (!result) throw new Error("The basket reward claim simulation returned no amounts.");
-          const [, amounts] = decodeFunctionResult({
-            abi: staticsAbi,
-            functionName: "claimBasketRewards",
-            data: result,
-          });
-          if (amounts.every((amount) => amount === 0n)) {
-            throw new Error("The basket reward claim simulation returned nothing to claim.");
-          }
-        },
-        verifyConfirmation: async (receipt) => {
-          // Confirm the chain actually paid this position and basket, rather
-          // than trusting that a successful transaction did what was reviewed.
-          const events = parseEventLogs({
-            abi: staticsAbi,
-            eventName: "BasketRewardClaimed",
-            logs: receipt.logs,
-            strict: true,
-          }).filter(
-            (event) =>
-              event.args.positionId === entry.positionId && event.args.basketId === entry.basketId
-          );
-          if (events.length === 0) {
-            throw new Error("The receipt did not contain the reviewed basket reward claim.");
-          }
-        },
-      });
-      await Promise.all([catalog.refetch(), basketRewards.refetch()]);
-    } catch (error) {
-      setActionError(describePositionError(error));
-    } finally {
-      setClaimingBasketKey(null);
-    }
-  };
-
   const surfaceState = deriveSurfaceState({
     walletStatus: walletState.status,
     isTargetChain: walletState.isTargetChain,
@@ -541,84 +462,7 @@ function RewardsRuntime({ initialPositionId }: { initialPositionId: bigint | nul
           {actionError}
         </p>
       )}
-      {/* Basket rewards come first because they are what a deposited basket
-          earns, and they need no Statics staking at all. Someone who bought a
-          basket and came here looking for their earnings previously landed on
-          the staking panel below and reasonably concluded it was not working. */}
-      <section className="position-panel">
-        <div className="position-section-heading">
-          <div>
-            <p className="dapp-section-label">{t("basketSource")}</p>
-            <h2>{t("basketTitle")}</h2>
-            <p>{t("basketDescription")}</p>
-          </div>
-        </div>
-
-        {basketRewards.data && basketRewards.data.entries.length > 0 ? (
-          <div className="reward-position-list">
-            {basketRewards.data.entries.map((entry) => {
-              const key = `${entry.positionId}:${entry.basketId}`;
-              const earned = entry.amounts.filter((item) => item.amount > 0n);
-              return (
-                <article className="reward-position" key={key}>
-                  <div className="reward-position-heading">
-                    <div>
-                      <h3>{entry.basketName}</h3>
-                      <span>
-                        {displayAmount(entry.depositedShares, 18)} {entry.basketSymbol} deposited ·
-                        Position #{entry.positionId.toString()}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void claimBasketRewards(entry)}
-                      disabled={!entry.claimable || claimingBasketKey !== null}
-                    >
-                      {claimingBasketKey === key ? t("claiming") : t("claim")}
-                    </button>
-                  </div>
-                  {earned.length > 0 ? (
-                    <dl>
-                      {earned.map((item) => (
-                        <div key={item.token.address}>
-                          <dt>{item.token.symbol}</dt>
-                          <dd>{displayAmount(item.amount, item.token.decimals)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p className="reward-position-idle">
-                      {t("earningNoClaim", {
-                        assets:
-                          entry.amounts.map((item) => item.token.symbol).join(", ") ||
-                          t("itsAssets"),
-                      })}
-                    </p>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        ) : (
-          <SurfaceEmptyState
-            state={deriveSurfaceState({
-              walletStatus: walletState.status,
-              isTargetChain: walletState.isTargetChain,
-              isLoading: catalog.isPending || basketRewards.isPending,
-              isError: catalog.isError || basketRewards.isError,
-              isEmpty: (basketRewards.data?.entries.length ?? 0) === 0,
-              hasData: Boolean(basketRewards.data),
-            })}
-            subject={t("basketSubject")}
-            onRetry={() => void basketRewards.refetch()}
-            empty={{
-              title: t("noBaskets"),
-              description: t("noBasketsDescription"),
-              action: { label: t("browseBaskets"), href: "/app/baskets" },
-            }}
-          />
-        )}
-      </section>
+      <BasketWalletRewards />
 
       <section className="position-panel">
         <div className="position-section-heading">

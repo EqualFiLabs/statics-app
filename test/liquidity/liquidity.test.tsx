@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from "@/test/render";
 import { describe, expect, it, vi } from "vitest";
+import type { PublicClient } from "viem";
+import { BasketStatus } from "@statics-protocol/sdk";
 
 import {
   formatLiquidityAmount,
@@ -15,6 +17,7 @@ import {
   canonicalFullRange,
   canonicalPoolLabel,
   liquidityWalletBalances,
+  loadBorrowLiquidityPools,
   liquidityActivationWait,
   liquidityPositionActions,
   maximumWalletLiquidityInput,
@@ -25,6 +28,7 @@ import {
   type LpPositionRecord,
 } from "@/lib/liquidity/liquidity";
 import type { BasketRecord } from "@/lib/baskets/baskets";
+import * as deploymentApi from "@/lib/dollar/deployment";
 
 const Q96 = 1n << 96n;
 const unit = 10n ** 18n;
@@ -80,6 +84,106 @@ describe("canonical liquidity identifiers", () => {
     };
     expect(v4PoolId(key)).toBe(v4PoolId({ ...key }));
     expect(v4PoolId({ ...key, tickSpacing: 20 })).not.toBe(v4PoolId(key));
+  });
+
+  it("loads wallet credit pools from pinned canonical state without legacy hook fee reads", async () => {
+    const diamond = "0x0000000000000000000000000000000000000004";
+    const poolManager = "0x0000000000000000000000000000000000000005";
+    const liquidityManager = "0x0000000000000000000000000000000000000006";
+    const stateView = "0x0000000000000000000000000000000000000007";
+    const deployment = {
+      contracts: { diamond },
+      liquidity: { contracts: { poolManager, liquidityManager, stateView } },
+    } as unknown as deploymentApi.DollarDeployment;
+    const verifiedDollar = vi
+      .spyOn(deploymentApi, "verifyDollarDeployment")
+      .mockResolvedValue(undefined);
+    const verifiedLiquidity = vi
+      .spyOn(deploymentApi, "verifyLiquidityDeployment")
+      .mockResolvedValue(deployment.liquidity!);
+    const { key } = contributionPool();
+    const poolId = v4PoolId(key);
+    const basket: BasketRecord = {
+      basketId: 1n,
+      name: basketToken.name,
+      symbol: basketToken.symbol,
+      token: basketToken,
+      creator: diamond,
+      status: BasketStatus.Active,
+      totalSupply: 100n * unit,
+      walletBalance: 10n * unit,
+      spendableBalance: 8n * unit,
+      constituents: [
+        {
+          token: assetToken,
+          impaired: false,
+          bundleAmount: unit,
+          vaultBalance: 100n * unit,
+          walletBalance: 0n,
+          allowance: 0n,
+        },
+      ],
+      mintFeeTiers: [],
+      redemptionFeeTiers: [],
+      flashFeeBps: 5,
+      originationFeeBps: 100,
+      extensionFeeBps: 25,
+      ltvBps: 7_500,
+      loanDuration: 86_400,
+      recoveryPenaltyBps: 500,
+    };
+    let manager = liquidityManager as string;
+    const readContract = vi.fn(async ({ functionName, address, args, blockNumber }) => {
+      expect(blockNumber).toBe(50n);
+      expect(address).toBe(functionName === "getSlot0" ? stateView : diamond);
+      switch (functionName) {
+        case "liquidityIntegration":
+          return [poolManager, diamond, true];
+        case "liquidityManager":
+          return [manager, true];
+        case "canonicalPool":
+          expect(args).toEqual([1n, assetAddress]);
+          return {
+            poolId,
+            asset: assetAddress,
+            basketToken: basketAddress,
+            currency0: key.currency0,
+            currency1: key.currency1,
+            lpFee: key.fee,
+            hook: key.hooks,
+            tickSpacing: key.tickSpacing,
+          };
+        case "isProtocolPool":
+          expect(args).toEqual([poolId]);
+          return true;
+        case "basketLiquidityUnwound":
+          return false;
+        case "getSlot0":
+          return [Q96, 0, 0, key.fee];
+        default:
+          throw new Error(`Unexpected read ${functionName}`);
+      }
+    });
+    const client = { readContract } as unknown as PublicClient;
+    try {
+      await expect(loadBorrowLiquidityPools(client, deployment, basket, 50n)).resolves.toEqual([
+        {
+          asset: assetToken,
+          poolId,
+          key,
+          managerSynced: true,
+          decommissioned: false,
+          sqrtPriceX96: Q96,
+        },
+      ]);
+      manager = diamond;
+      await expect(loadBorrowLiquidityPools(client, deployment, basket, 50n)).rejects.toThrow(
+        "does not match the verified deployment"
+      );
+    } finally {
+      verifiedDollar.mockRestore();
+      verifiedLiquidity.mockRestore();
+    }
   });
 
   it("marks canonical pools live unless they have been decommissioned", () => {

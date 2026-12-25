@@ -1,142 +1,138 @@
-/**
- * Basket rewards: what a deposited basket has earned, in its underlying assets.
- *
- * This is the reason to hold a basket rather than the assets themselves.
- * Canonical swap fees route five ways, and 20% of them goes to deposited
- * BasketTokens, paid in both the BasketToken and its constituents. So a
- * deposited basket accumulates more of exactly what it represents.
- *
- * Two things shape this module:
- *
- *   - BasketTokens sitting in a wallet earn nothing. Rewards accrue against a
- *     PositionNFT, so a balance only earns once deposited. Shares locked as
- *     loan collateral keep earning.
- *   - `getBasketRewards` and `claimBasketRewards` are both per (position,
- *     basket) pair. Claiming everything is therefore N calls for N baskets,
- *     not one, which is why the aggregate below keeps each pair addressable
- *     rather than only summing.
- */
+import { getAddress, zeroAddress, type Address, type PublicClient } from "viem";
 
-import { getAddress, type Address, type PublicClient } from "viem";
+import {
+  staticsBasketHolderRewardsAbi,
+  staticsBasketRewardLedgerAbi,
+  staticsBasketWalletTokenAbi,
+} from "@statics-protocol/sdk/basket-wallet";
 
-import { staticsAbi } from "@statics-protocol/sdk";
-
-import { loadTokenMetadata, type TokenMetadata } from "@/lib/baskets/baskets";
+import { loadBasketCatalog, type BasketRecord, type TokenMetadata } from "@/lib/baskets/baskets";
 import type { DollarDeployment } from "@/lib/dollar/deployment";
-import type { PositionRecord } from "@/lib/positions/positions";
 
 export type BasketRewardAmount = Readonly<{
   token: TokenMetadata;
   amount: bigint;
 }>;
 
-/** Claimable rewards for one (position, basket) pair -- one claim call. */
+export type BasketRewardLeg = BasketRewardAmount &
+  Readonly<{
+    position: number;
+    impaired: boolean;
+  }>;
+
 export type BasketRewardEntry = Readonly<{
-  positionId: bigint;
   basketId: bigint;
   basketName: string;
   basketSymbol: string;
-  depositedShares: bigint;
-  amounts: readonly BasketRewardAmount[];
-  /** True when at least one asset has a nonzero amount. */
-  claimable: boolean;
+  decimals: number;
+  walletShares: bigint;
+  eligibleShares: bigint;
+  pendingShares: bigint;
+  eligibleAt: bigint;
+  amounts: readonly BasketRewardLeg[];
 }>;
 
 export type BasketRewardSummary = Readonly<{
   entries: readonly BasketRewardEntry[];
-  /** Entries with something to claim, which is what a claim-all would send. */
-  claimableEntries: readonly BasketRewardEntry[];
-  /** Total deposited shares across every basket, for "you have N earning". */
-  depositedBaskets: number;
+  thirdPartyClaimsAllowed: boolean;
 }>;
 
-/**
- * Reads claimable rewards for a single deposited basket.
- *
- * Returns every reward asset the basket routes, including zero amounts, so the
- * UI can name what a basket earns before it has earned any of it.
- */
 export async function loadBasketRewardEntry(
   publicClient: PublicClient,
   deployment: DollarDeployment,
-  position: PositionRecord,
-  collateralIndex: number
+  basket: BasketRecord,
+  wallet: Address,
+  blockNumber: bigint
 ): Promise<BasketRewardEntry> {
-  const collateral = position.collateral[collateralIndex];
-  const [assets, amounts] = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "getBasketRewards",
-    args: [position.positionId, collateral.basket.basketId],
-  });
-
-  if (assets.length !== amounts.length) {
-    throw new Error("The basket reward read returned mismatched assets and amounts.");
-  }
-
-  const tokens = await Promise.all(
-    assets.map((asset) => loadTokenMetadata(publicClient, getAddress(asset)))
+  const ledger = getAddress(
+    await publicClient.readContract({
+      address: basket.token.address,
+      abi: staticsBasketWalletTokenAbi,
+      functionName: "rewardLedger",
+      blockNumber,
+    })
   );
+  if (ledger === zeroAddress) throw new Error("The BasketToken reward ledger is unavailable.");
 
-  const rewardAmounts = tokens.map((token, index) => ({
-    token,
-    amount: amounts[index] ?? 0n,
-  }));
-
+  const [eligibility, amounts] = await Promise.all([
+    publicClient.readContract({
+      address: ledger,
+      abi: staticsBasketRewardLedgerAbi,
+      functionName: "walletEligibility",
+      args: [wallet],
+      blockNumber,
+    }),
+    Promise.all(
+      [
+        { token: basket.token, impaired: false },
+        ...basket.constituents.map(({ token, impaired }) => ({ token, impaired })),
+      ].map(async ({ token, impaired }, position) => ({
+        token,
+        position,
+        impaired,
+        amount: await publicClient.readContract({
+          address: deployment.contracts.diamond,
+          abi: staticsBasketHolderRewardsAbi,
+          functionName: "basketHolderEarned",
+          args: [basket.basketId, wallet, token.address],
+          blockNumber,
+        }),
+      }))
+    ),
+  ]);
   return {
-    positionId: position.positionId,
-    basketId: collateral.basket.basketId,
-    basketName: collateral.basket.name,
-    basketSymbol: collateral.basket.symbol,
-    depositedShares: collateral.depositedShares,
-    amounts: rewardAmounts,
-    claimable: rewardAmounts.some((entry) => entry.amount > 0n),
+    basketId: basket.basketId,
+    basketName: basket.name,
+    basketSymbol: basket.symbol,
+    decimals: basket.token.decimals,
+    walletShares: basket.walletBalance,
+    eligibleShares: eligibility[0],
+    pendingShares: eligibility[1],
+    eligibleAt: BigInt(eligibility[3]),
+    amounts,
   };
 }
 
-/**
- * Reads every deposited basket across every position the wallet owns.
- *
- * Reads run in parallel because a wallet may hold several positions, each with
- * several deposited baskets, and this feeds the overview.
- */
 export async function loadBasketRewardSummary(
   publicClient: PublicClient,
   deployment: DollarDeployment,
-  positions: readonly PositionRecord[]
+  wallet: Address
 ): Promise<BasketRewardSummary> {
-  const pairs = positions.flatMap((position) =>
-    position.collateral.map((_, index) => ({ position, index }))
-  );
-
+  const blockNumber = await publicClient.getBlockNumber();
+  const [catalog, thirdPartyClaimsAllowed] = await Promise.all([
+    loadBasketCatalog(publicClient, deployment, wallet, blockNumber),
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsBasketHolderRewardsAbi,
+      functionName: "basketHolderThirdPartyClaimsAllowed",
+      args: [wallet],
+      blockNumber,
+    }),
+  ]);
+  // Previously earned rewards remain claimable after the wallet transfers its final share.
   const entries = await Promise.all(
-    pairs.map(({ position, index }) =>
-      loadBasketRewardEntry(publicClient, deployment, position, index)
+    catalog.baskets.map((basket) =>
+      loadBasketRewardEntry(publicClient, deployment, basket, wallet, blockNumber)
     )
   );
-
   return {
-    entries,
-    claimableEntries: entries.filter((entry) => entry.claimable),
-    depositedBaskets: entries.length,
+    entries: entries.filter(
+      (entry) => entry.walletShares > 0n || entry.amounts.some((item) => item.amount > 0n)
+    ),
+    thirdPartyClaimsAllowed,
   };
 }
 
-/** Sums one asset across entries, for a headline figure per reward asset. */
+/** Sums one asset across baskets, for a headline figure per reward asset. */
 export function totalRewardsByAsset(
   entries: readonly BasketRewardEntry[]
 ): readonly BasketRewardAmount[] {
   const totals = new Map<Address, BasketRewardAmount>();
-
   for (const entry of entries) {
     for (const { token, amount } of entry.amounts) {
       const existing = totals.get(token.address);
-      totals.set(
-        token.address,
-        existing ? { token, amount: existing.amount + amount } : { token, amount }
-      );
+      totals.set(token.address, { token, amount: (existing?.amount ?? 0n) + amount });
     }
   }
-
   return [...totals.values()].filter((entry) => entry.amount > 0n);
 }

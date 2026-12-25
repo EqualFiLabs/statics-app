@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -7,43 +8,39 @@ import { fileURLToPath } from "node:url";
 import {
   BasketStatus,
   basketTokenAbi,
-  buildActivateLiquidityPositionCall,
+  buildAppendPoolRewardAssetCall,
+  buildAttachRangeLiquidityCall,
+  buildClaimRangeLpRewardsCall,
+  buildCollectRangeNativeFeesCall,
+  buildExitRangeLiquidityCall,
+  buildFundPoolRewardCall,
+  buildIncreaseRangeLiquidityCall,
+  buildSetGaugeRewardAssetAllowedCall,
   buildApproveV4PositionCall,
-  buildBorrowCall,
-  buildBorrowAndProvideLiquidityCall,
-  buildClaimLiquidityRewardsCall,
   buildClaimRewardsCall,
   buildClosePositionCall,
   buildCreateAndStakeCall,
   buildCreateBasketTransaction,
   buildCreatePositionCall,
-  buildDepositBasketCollateralCall,
   buildDepositETHTransaction,
   buildDepositWETHCall,
-  buildIncreaseStakedLiquidityCall,
   buildMintCall,
-  buildMintBasketCollateralCall,
   buildMintPeggedCall,
   buildMintV4PositionCall,
   buildOptInRewardAssetsCall,
   buildOptOutRewardAssetsCall,
   buildPermit2ApproveCall,
-  buildExtendCall,
-  buildRecoverCall,
-  buildRepayCall,
   buildRedeemCall,
-  buildRedeemBasketCollateralCall,
   buildRedeemPeggedCall,
   buildRecombineToETHCall,
   buildRecombineToWETHCall,
   buildUnstakeCall,
-  buildStakeLiquidityPositionCall,
-  buildUnstakeLiquidityPositionCall,
-  buildWithdrawBasketCollateralCall,
   staticsAbi,
   staticsDollarCoreAbi,
   staticsDollarRiskTokenAbi,
   staticsDollarTokenAbi,
+  staticsRangeGaugeAbi,
+  staticsPositionMarketAbi,
   maximumLiquidityForAmounts,
   permit2AllowanceAbi,
   quoteBorrowAndProvideLiquidity,
@@ -52,11 +49,33 @@ import {
   wethAbi,
 } from "@statics-protocol/sdk";
 import {
+  buildBorrowCall,
+  buildBorrowAndProvideLiquidityCall,
+  buildBasketHolderRewardMask,
+  buildClaimBasketHolderRewardsCall,
+  buildClaimBasketHolderRewardForCall,
+  buildExtendCall,
+  buildFundBasketHolderRewardsCall,
+  buildRecoverCall,
+  buildRepayCall,
+  buildSetBasketHolderThirdPartyClaimsAllowedCall,
+  discoverWalletLoanIds,
+  staticsBasketHolderRewardsAbi,
+  staticsBasketRewardLedgerAbi,
+  staticsBasketWalletTokenAbi,
+  staticsPositionPortfolioAbi,
+  staticsWalletCreditAbi,
+} from "@statics-protocol/sdk/basket-wallet";
+import {
   createPublicClient,
   createWalletClient,
   decodeFunctionResult,
   encodeFunctionData,
+  erc20Abi,
   http,
+  encodeErrorResult,
+  keccak256,
+  parseAbi,
   parseEventLogs,
   parseEther,
   toHex,
@@ -80,6 +99,9 @@ const fullRange = (spacing) => [
   Math.floor(887_272 / spacing) * spacing,
 ];
 const Q96 = 1n << 96n;
+const localChainId = 31_337;
+const createXAddress = "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed";
+const createXCodeHash = "0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f";
 const mockOracleAbi = [
   {
     type: "function",
@@ -132,7 +154,7 @@ const anvil = spawn(
     "--port",
     String(port),
     "--chain-id",
-    "31337",
+    String(localChainId),
     "--mnemonic",
     mnemonic,
     "--balance",
@@ -144,13 +166,31 @@ const anvil = spawn(
 
 try {
   await waitForRpc(rpcUrl);
+  const publicClient = createPublicClient({ transport: http(rpcUrl) });
+  assert.equal(await publicClient.getChainId(), localChainId);
+  const createXFixture = JSON.parse(
+    readFileSync(resolve(protocolRoot, "test/fixtures/createx-v1.json"), "utf8")
+  );
+  assert.equal(createXFixture.address, createXAddress);
+  assert.equal(createXFixture.codeHash, createXCodeHash);
+  assert.equal(keccak256(createXFixture.runtime), createXCodeHash);
+  assert.equal((await publicClient.getCode({ address: createXAddress })) ?? "0x", "0x");
+  // Mirror the protocol's CreateX fixture in this test's fresh loopback Anvil.
+  await publicClient.request({
+    method: "anvil_setCode",
+    params: [createXAddress, createXFixture.runtime],
+  });
+  const installedCreateX = await publicClient.getCode({ address: createXAddress });
+  assert.equal(installedCreateX, createXFixture.runtime);
+  assert.equal(keccak256(installedCreateX), createXCodeHash);
+
   const deployment = await deployLocalDollar({
     protocolRoot,
     rpcUrl,
     privateKey,
     quiet: true,
+    requireGenesis: false,
   });
-  const publicClient = createPublicClient({ transport: http(rpcUrl) });
   const walletClient = createWalletClient({ account, transport: http(rpcUrl) });
   const recoveryWalletClient = createWalletClient({
     account: recoveryAccount,
@@ -158,7 +198,7 @@ try {
   });
   const fixture = await seedLocalBasket({ deployment, rpcUrl, privateKey });
   if (
-    deployment.chainId !== 31_337 ||
+    deployment.chainId !== localChainId ||
     fixture.receipt.blockNumber < deployment.deploymentStartBlock
   ) {
     throw new Error("Local basket fixture is not bound to the verified deployment range.");
@@ -175,9 +215,14 @@ try {
     throw new Error("Local basket fixture is not discoverable from its indexed creation event.");
   }
 
-  const send = async (to, data, value = 0n) => {
-    const simulation = await publicClient.call({ account: account.address, to, data, value });
-    const hash = await walletClient.sendTransaction({ to, data, value });
+  const send = async (to, data, value = 0n, client = walletClient) => {
+    const simulation = await publicClient.call({
+      account: client.account.address,
+      to,
+      data,
+      value,
+    });
+    const hash = await client.sendTransaction({ to, data, value });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     if (receipt.status !== "success") throw new Error(`Local transaction ${hash} reverted.`);
     return { receipt, simulationData: simulation.data };
@@ -498,229 +543,115 @@ try {
     throw new Error("Basket redemption did not restore the canonical launch baseline.");
   }
 
-  const createPositionResult = await send(
-    deployment.contracts.diamond,
-    buildCreatePositionCall(account.address),
-    positionCreationFee
-  );
-  if (!createPositionResult.simulationData) {
-    throw new Error("Position creation simulation returned no token ID.");
-  }
-  const collateralPositionId = decodeFunctionResult({
-    abi: staticsAbi,
-    functionName: "createPosition",
-    data: createPositionResult.simulationData,
-  });
-  const positionOwner = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "ownerOf",
-    args: [collateralPositionId],
-  });
-  if (positionOwner.toLowerCase() !== account.address.toLowerCase()) {
-    throw new Error("Confirmed PositionNFT creation did not assign the requested owner.");
-  }
-
-  const collateralShares = parseEther("0.25");
-  const collateralMintQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteMint",
-    args: [fixture.basketId, collateralShares],
-  });
-  const collateralMaximums = collateralMintQuote.map(maximum);
-  await send(
-    deployment.contracts.dollar,
-    encodeFunctionData({
-      abi: staticsDollarTokenAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, collateralMaximums[0]],
-    })
-  );
-  await send(
-    deployment.contracts.diamond,
-    buildMintCall(fixture.basketId, collateralShares, account.address, collateralMaximums)
-  );
-  await send(
-    configuredBasket.token,
-    encodeFunctionData({
-      abi: basketTokenAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, collateralShares],
-    })
-  );
-  const basketAllowance = await publicClient.readContract({
-    address: configuredBasket.token,
-    abi: basketTokenAbi,
-    functionName: "allowance",
-    args: [account.address, deployment.contracts.diamond],
-  });
-  if (basketAllowance !== collateralShares) {
-    throw new Error("Basket collateral deposit did not use an exact BasketToken allowance.");
-  }
-  const collateralDeposit = await send(
-    deployment.contracts.diamond,
-    buildDepositBasketCollateralCall(collateralPositionId, fixture.basketId, collateralShares)
-  );
-  const depositedCollateral = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "basketCollateralPosition",
-    args: [collateralPositionId, fixture.basketId],
-  });
-  if (
-    depositedCollateral.depositedShares !== collateralShares ||
-    depositedCollateral.lockedShares !== 0n
-  ) {
-    throw new Error("BasketToken deposit did not create the expected unlocked position leg.");
-  }
-  if (depositedCollateral.withdrawableAfterBlock !== collateralDeposit.receipt.blockNumber + 1n) {
-    throw new Error("Basket collateral did not enforce the documented next-block exit.");
-  }
-  await publicClient.request({ method: "evm_mine" });
-  await send(
-    deployment.contracts.diamond,
-    buildWithdrawBasketCollateralCall(
-      collateralPositionId,
-      fixture.basketId,
-      collateralShares,
-      account.address
-    )
-  );
-
-  const directShares = parseEther("0.25");
-  const directQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteMint",
-    args: [fixture.basketId, directShares],
-  });
-  const directMaximums = directQuote.map(maximum);
-  await send(
-    deployment.contracts.dollar,
-    encodeFunctionData({
-      abi: staticsDollarTokenAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, directMaximums[0]],
-    })
-  );
-  const directMint = await send(
-    deployment.contracts.diamond,
-    buildMintBasketCollateralCall(
-      collateralPositionId,
-      fixture.basketId,
-      directShares,
-      directMaximums
-    )
-  );
-  if (!directMint.simulationData) {
-    throw new Error("Direct collateral mint simulation returned no constituent amounts.");
-  }
-  const simulatedDirectInputs = decodeFunctionResult({
-    abi: staticsAbi,
-    functionName: "mintBasketCollateral",
-    data: directMint.simulationData,
-  });
-  if (simulatedDirectInputs.length !== 1 || simulatedDirectInputs[0] === 0n) {
-    throw new Error("Direct collateral mint did not prove a bounded constituent transfer.");
-  }
-  const directRedeemQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteRedeem",
-    args: [fixture.basketId, directShares],
-  });
-  await publicClient.request({ method: "evm_mine" });
-  const directRedeem = await send(
-    deployment.contracts.diamond,
-    buildRedeemBasketCollateralCall(
-      collateralPositionId,
-      fixture.basketId,
-      directShares,
-      account.address,
-      directRedeemQuote.map(minimum)
-    )
-  );
-  if (!directRedeem.simulationData) {
-    throw new Error("Direct collateral redemption simulation returned no outputs.");
-  }
-  const clearedCollateral = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "basketCollateralPosition",
-    args: [collateralPositionId, fixture.basketId],
-  });
-  if (clearedCollateral.depositedShares !== 0n || clearedCollateral.lockedShares !== 0n) {
-    throw new Error("Collateral withdrawal and redemption did not clear the position leg.");
-  }
-  const collateralLegCount = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "activeLegCount",
-    args: [collateralPositionId],
-  });
-  if (collateralLegCount !== 0n) {
-    throw new Error("Cleared basket collateral left an unexpected active position leg.");
-  }
-  await send(deployment.contracts.diamond, buildClosePositionCall(collateralPositionId));
-  const closedOwner = await publicClient
-    .readContract({
+  const readStatics = (functionName, ...args) =>
+    publicClient.readContract({
       address: deployment.contracts.diamond,
       abi: staticsAbi,
-      functionName: "ownerOf",
-      args: [collateralPositionId],
-    })
-    .catch(() => null);
-  if (closedOwner !== null) {
-    throw new Error("Closing an empty PositionNFT did not burn its ownership record.");
-  }
+      functionName,
+      args,
+    });
+  const readCredit = (functionName, ...args) =>
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsWalletCreditAbi,
+      functionName,
+      args,
+    });
+  const readHolder = (functionName, ...args) =>
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsBasketHolderRewardsAbi,
+      functionName,
+      args,
+    });
+  const readWalletToken = (functionName, ...args) =>
+    publicClient.readContract({
+      address: configuredBasket.token,
+      abi: staticsBasketWalletTokenAbi,
+      functionName,
+      args,
+    });
+  const readWalletShares = async () => {
+    const [balance, locked, spendable] = await Promise.all([
+      balanceOf(configuredBasket.token),
+      readWalletToken("lockedBalanceOf", account.address),
+      readWalletToken("spendableBalanceOf", account.address),
+    ]);
+    assert.equal(balance, locked + spendable);
+    return { balance, locked, spendable };
+  };
+  const balanceOf = (token, wallet = account.address) =>
+    publicClient.readContract({
+      address: token,
+      abi: basketTokenAbi,
+      functionName: "balanceOf",
+      args: [wallet],
+    });
+  const approve = (asset, spender, amount, client = walletClient) =>
+    send(
+      asset,
+      encodeFunctionData({ abi: basketTokenAbi, functionName: "approve", args: [spender, amount] }),
+      0n,
+      client
+    );
+  const mintWalletShares = async (basketId, asset, shares) => {
+    const [required] = await readStatics("quoteMint", basketId, shares);
+    await approve(asset, deployment.contracts.diamond, maximum(required));
+    return send(
+      deployment.contracts.diamond,
+      buildMintCall(basketId, shares, account.address, [maximum(required)])
+    );
+  };
+  const walletLoans = async (borrower = account.address) =>
+    discoverWalletLoanIds(
+      publicClient,
+      deployment.contracts.diamond,
+      borrower,
+      fixture.receipt.blockNumber,
+      await publicClient.getBlockNumber({ cacheTime: 0 })
+    );
 
-  const createLoanPosition = await send(
-    deployment.contracts.diamond,
-    buildCreatePositionCall(account.address),
-    positionCreationFee
-  );
-  if (!createLoanPosition.simulationData) {
-    throw new Error("Loan PositionNFT creation simulation returned no token ID.");
-  }
-  const loanPositionId = decodeFunctionResult({
-    abi: staticsAbi,
-    functionName: "createPosition",
-    data: createLoanPosition.simulationData,
+  const nextPositionBeforeCredit = await readStatics("nextPositionId");
+  const walletCollateralShares = parseEther("0.2");
+  await mintWalletShares(fixture.basketId, deployment.contracts.dollar, walletCollateralShares);
+  assert.deepEqual(await readWalletShares(), {
+    balance: walletCollateralShares,
+    locked: 0n,
+    spendable: walletCollateralShares,
   });
-  const loanDepositShares = parseEther("0.2");
-  const loanDepositQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteMint",
-    args: [fixture.basketId, loanDepositShares],
-  });
-  const loanDepositMaximums = loanDepositQuote.map(maximum);
-  await send(
-    deployment.contracts.dollar,
-    encodeFunctionData({
-      abi: staticsDollarTokenAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, loanDepositMaximums[0]],
-    })
+  assert.equal(
+    await publicClient.readContract({
+      address: configuredBasket.token,
+      abi: basketTokenAbi,
+      functionName: "allowance",
+      args: [account.address, deployment.contracts.diamond],
+    }),
+    0n
   );
-  await send(
-    deployment.contracts.diamond,
-    buildMintBasketCollateralCall(
-      loanPositionId,
+  const rewardLedger = await readWalletToken("rewardLedger");
+  const readWalletEligibility = () =>
+    publicClient.readContract({
+      address: rewardLedger,
+      abi: staticsBasketRewardLedgerAbi,
+      functionName: "walletEligibility",
+      args: [account.address],
+    });
+  const [eligibleBefore, pendingBefore, , eligibleAt] = await readWalletEligibility();
+  assert.equal(eligibleBefore, 0n);
+  assert.equal(pendingBefore, walletCollateralShares);
+  assert.ok(eligibleAt > Number((await publicClient.getBlock()).timestamp));
+  assert.equal(
+    await readHolder(
+      "basketHolderEarned",
       fixture.basketId,
-      loanDepositShares,
-      loanDepositMaximums
-    )
+      account.address,
+      deployment.contracts.dollar
+    ),
+    0n
   );
 
   const borrowShares = parseEther("0.08");
-  const borrowQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteBorrow",
-    args: [fixture.basketId, borrowShares],
-  });
+  const borrowQuote = await readCredit("quoteBorrow", fixture.basketId, borrowShares);
   const principalBalanceBefore = await publicClient.readContract({
     address: deployment.contracts.dollar,
     abi: staticsDollarTokenAbi,
@@ -729,13 +660,13 @@ try {
   });
   const firstBorrow = await send(
     deployment.contracts.diamond,
-    buildBorrowCall(loanPositionId, fixture.basketId, borrowShares, account.address)
+    buildBorrowCall(fixture.basketId, borrowShares, account.address)
   );
   if (!firstBorrow.simulationData) {
     throw new Error("Loan origination simulation returned no loan result.");
   }
   const [firstLoanId, simulatedPrincipals] = decodeFunctionResult({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "borrow",
     data: firstBorrow.simulationData,
   });
@@ -746,7 +677,7 @@ try {
     throw new Error("Loan origination simulation did not match the authoritative borrow quote.");
   }
   const originatedEvents = parseEventLogs({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     eventName: "LoanOriginated",
     logs: firstBorrow.receipt.logs,
     strict: true,
@@ -755,25 +686,15 @@ try {
     !originatedEvents.some(
       (event) =>
         event.args.loanId === firstLoanId &&
-        event.args.positionId === loanPositionId &&
+        event.args.borrower.toLowerCase() === account.address.toLowerCase() &&
         event.args.basketId === fixture.basketId
     )
   ) {
     throw new Error("Confirmed loan origination did not emit its indexed lifecycle event.");
   }
-  const [firstLoan, firstBorrowCollateral, principalBalanceAfter] = await Promise.all([
-    publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "loan",
-      args: [firstLoanId],
-    }),
-    publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "basketCollateralPosition",
-      args: [loanPositionId, fixture.basketId],
-    }),
+  const [firstLoan, firstWalletShares, principalBalanceAfter] = await Promise.all([
+    readCredit("loan", firstLoanId),
+    readWalletShares(),
     publicClient.readContract({
       address: deployment.contracts.dollar,
       abi: staticsDollarTokenAbi,
@@ -783,18 +704,48 @@ try {
   ]);
   if (
     firstLoan.collateralShares !== borrowQuote.collateralShares ||
-    firstBorrowCollateral.lockedShares !== borrowQuote.collateralShares ||
+    firstLoan.borrower.toLowerCase() !== account.address.toLowerCase() ||
+    firstWalletShares.locked !== borrowQuote.collateralShares ||
+    firstWalletShares.balance !== walletCollateralShares - borrowQuote.feeShares ||
     principalBalanceAfter !== principalBalanceBefore + borrowQuote.principals[0]
   ) {
     throw new Error("Confirmed loan state, locked collateral, or principal receipt was incorrect.");
   }
 
-  const extensionQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteExtension",
-    args: [firstLoanId],
+  assert.deepEqual(await walletLoans(), [firstLoanId]);
+  assert.deepEqual(await walletLoans(recoveryAccount.address), []);
+  assert.equal(await readStatics("nextPositionId"), nextPositionBeforeCredit);
+
+  const lockedRedemption = firstWalletShares.spendable + 1n;
+  const lockedRedeemQuote = await readStatics("quoteRedeem", fixture.basketId, lockedRedemption);
+  const lockedRedeemError = encodeErrorResult({
+    abi: parseAbi([
+      "error InsufficientSpendableBalance(address account,uint256 requested,uint256 available)",
+    ]),
+    errorName: "InsufficientSpendableBalance",
+    args: [account.address, lockedRedemption, firstWalletShares.spendable],
   });
+  await assert.rejects(
+    publicClient.call({
+      account: account.address,
+      to: deployment.contracts.diamond,
+      data: buildRedeemCall(fixture.basketId, lockedRedemption, account.address, lockedRedeemQuote),
+    }),
+    (error) => {
+      const data = error.walk?.()?.data;
+      return (typeof data === "object" ? data?.data : data) === lockedRedeemError;
+    }
+  );
+  const [, pendingWhileLocked, , lockedEligibleAt] = await readWalletEligibility();
+  assert.equal(pendingWhileLocked, firstWalletShares.balance);
+  await publicClient.request({ method: "evm_setNextBlockTimestamp", params: [lockedEligibleAt] });
+  await publicClient.request({ method: "evm_mine" });
+  const [eligibleWhileLocked, unvestedWhileLocked] = await readWalletEligibility();
+  assert.equal(eligibleWhileLocked, firstWalletShares.balance);
+  assert.equal(unvestedWhileLocked, 0n);
+  assert.equal((await readWalletShares()).locked, firstWalletShares.locked);
+
+  const extensionQuote = await readCredit("quoteExtension", firstLoanId);
   if (extensionQuote[1].length !== 1 || extensionQuote[1][0] === 0n) {
     throw new Error("Local extension quote did not return one nonzero exact fee.");
   }
@@ -820,17 +771,12 @@ try {
     buildExtendCall(firstLoanId, extensionQuote[1])
   );
   const extendedEvents = parseEventLogs({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     eventName: "LoanExtended",
     logs: extensionResult.receipt.logs,
     strict: true,
   });
-  const extendedLoan = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "loan",
-    args: [firstLoanId],
-  });
+  const extendedLoan = await readCredit("loan", firstLoanId);
   if (
     extendedEvents.length !== 1 ||
     extendedLoan.maturity !== firstLoan.maturity + configuredBasket.loanDuration ||
@@ -839,89 +785,88 @@ try {
     throw new Error("Loan extension did not preserve principals and add one configured duration.");
   }
 
+  const repayAmount = extendedLoan.principals[0];
   await send(
     deployment.contracts.dollar,
     encodeFunctionData({
-      abi: staticsDollarTokenAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, extendedLoan.principals[0]],
+      abi: erc20Abi,
+      functionName: "transfer",
+      args: [recoveryAccount.address, repayAmount],
     })
+  );
+  await approve(
+    deployment.contracts.dollar,
+    deployment.contracts.diamond,
+    repayAmount,
+    recoveryWalletClient
   );
   const repayAllowance = await publicClient.readContract({
     address: deployment.contracts.dollar,
     abi: staticsDollarTokenAbi,
     functionName: "allowance",
-    args: [account.address, deployment.contracts.diamond],
+    args: [recoveryAccount.address, deployment.contracts.diamond],
   });
-  if (repayAllowance !== extendedLoan.principals[0]) {
-    throw new Error("Loan repayment did not establish the exact principal allowance.");
-  }
-  const repayResult = await send(deployment.contracts.diamond, buildRepayCall(firstLoanId));
+  assert.equal(repayAllowance, repayAmount);
+  const payerBalanceBeforeRepay = await balanceOf(
+    deployment.contracts.dollar,
+    recoveryAccount.address
+  );
+  const repayResult = await send(
+    deployment.contracts.diamond,
+    buildRepayCall(firstLoanId),
+    0n,
+    recoveryWalletClient
+  );
   const repaidEvents = parseEventLogs({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     eventName: "LoanRepaid",
     logs: repayResult.receipt.logs,
     strict: true,
   });
-  const repaidLoan = await publicClient
-    .readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "loan",
-      args: [firstLoanId],
-    })
+  const repaidLoan = await readCredit("loan", firstLoanId)
     .then(() => true)
     .catch(() => false);
-  const repaidCollateral = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "basketCollateralPosition",
-    args: [loanPositionId, fixture.basketId],
-  });
+  const repaidWallet = await readWalletShares();
   if (
     repaidLoan ||
     repaidEvents.length !== 1 ||
-    repaidCollateral.lockedShares !== 0n ||
-    repaidCollateral.depositedShares !== loanDepositShares - borrowQuote.feeShares
+    repaidEvents[0].args.borrower.toLowerCase() !== account.address.toLowerCase() ||
+    repaidEvents[0].args.payer.toLowerCase() !== recoveryAccount.address.toLowerCase() ||
+    repaidWallet.locked !== 0n ||
+    repaidWallet.balance !== walletCollateralShares - borrowQuote.feeShares
   ) {
-    throw new Error("Confirmed repayment did not delete the loan and unlock its collateral.");
+    throw new Error("Third-party repayment did not delete the wallet loan and unlock its shares.");
   }
+  assert.equal(
+    payerBalanceBeforeRepay -
+      (await balanceOf(deployment.contracts.dollar, recoveryAccount.address)),
+    repayAmount
+  );
+  assert.equal(
+    await readCredit("outstandingPrincipal", fixture.basketId, deployment.contracts.dollar),
+    0n
+  );
+  assert.deepEqual(await walletLoans(), []);
 
-  const recoveryBorrowQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteBorrow",
-    args: [fixture.basketId, borrowShares],
-  });
+  const recoveryBorrowQuote = await readCredit("quoteBorrow", fixture.basketId, borrowShares);
   const secondBorrow = await send(
     deployment.contracts.diamond,
-    buildBorrowCall(loanPositionId, fixture.basketId, borrowShares, account.address)
+    buildBorrowCall(fixture.basketId, borrowShares, account.address)
   );
   if (!secondBorrow.simulationData) {
     throw new Error("Recovery-loan simulation returned no loan result.");
   }
   const [secondLoanId] = decodeFunctionResult({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "borrow",
     data: secondBorrow.simulationData,
   });
-  const secondLoan = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "loan",
-    args: [secondLoanId],
-  });
+  const recoveryQuote = await readCredit("quoteRecovery", secondLoanId);
   await publicClient.request({
     method: "evm_setNextBlockTimestamp",
-    params: [Number(secondLoan.maturity) + 3_601],
+    params: [Number(recoveryQuote.recoverableAt) + 1],
   });
   await publicClient.request({ method: "evm_mine" });
-  const recoveryQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteRecovery",
-    args: [secondLoanId],
-  });
   const [callerBalanceBefore, treasuryBefore, recoveryCollateralBefore] = await Promise.all([
     publicClient.readContract({
       address: deployment.contracts.dollar,
@@ -935,40 +880,21 @@ try {
       functionName: "treasuryAccrued",
       args: [deployment.contracts.dollar],
     }),
-    publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "basketCollateralPosition",
-      args: [loanPositionId, fixture.basketId],
-    }),
+    readWalletShares(),
   ]);
-  const recoveryData = buildRecoverCall(secondLoanId);
-  await publicClient.call({
-    account: recoveryAccount.address,
-    to: deployment.contracts.diamond,
-    data: recoveryData,
-  });
-  const recoveryHash = await recoveryWalletClient.sendTransaction({
-    to: deployment.contracts.diamond,
-    data: recoveryData,
-  });
-  const recoveryReceipt = await publicClient.waitForTransactionReceipt({ hash: recoveryHash });
-  if (recoveryReceipt.status !== "success") {
-    throw new Error(`Permissionless local recovery ${recoveryHash} reverted.`);
-  }
+  const { receipt: recoveryReceipt } = await send(
+    deployment.contracts.diamond,
+    buildRecoverCall(secondLoanId),
+    0n,
+    recoveryWalletClient
+  );
   const recoveredEvents = parseEventLogs({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     eventName: "LoanRecovered",
     logs: recoveryReceipt.logs,
     strict: true,
   });
-  const recoveredLoan = await publicClient
-    .readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "loan",
-      args: [secondLoanId],
-    })
+  const recoveredLoan = await readCredit("loan", secondLoanId)
     .then(() => true)
     .catch(() => false);
   const [callerBalanceAfter, treasuryAfter, recoveryCollateralAfter, outstandingAfter] =
@@ -985,35 +911,46 @@ try {
         functionName: "treasuryAccrued",
         args: [deployment.contracts.dollar],
       }),
-      publicClient.readContract({
-        address: deployment.contracts.diamond,
-        abi: staticsAbi,
-        functionName: "basketCollateralPosition",
-        args: [loanPositionId, fixture.basketId],
-      }),
-      publicClient.readContract({
-        address: deployment.contracts.diamond,
-        abi: staticsAbi,
-        functionName: "outstandingPrincipal",
-        args: [fixture.basketId, deployment.contracts.dollar],
-      }),
+      readWalletShares(),
+      readCredit("outstandingPrincipal", fixture.basketId, deployment.contracts.dollar),
     ]);
   if (
     recoveredLoan ||
     recoveredEvents.length !== 1 ||
+    recoveredEvents[0].args.borrower.toLowerCase() !== account.address.toLowerCase() ||
+    recoveredEvents[0].args.burnedShares !== recoveryQuote.burnShares ||
     recoveredEvents[0].args.caller.toLowerCase() !== recoveryAccount.address.toLowerCase() ||
     callerBalanceAfter !== callerBalanceBefore + recoveryQuote.callerAmounts[0] ||
     treasuryAfter !== treasuryBefore + recoveryQuote.protocolAmounts[0] ||
     outstandingAfter !== 0n ||
-    recoveryCollateralAfter.lockedShares !==
-      recoveryCollateralBefore.lockedShares - recoveryBorrowQuote.collateralShares ||
-    recoveryCollateralAfter.depositedShares !==
-      recoveryCollateralBefore.depositedShares - recoveryQuote.burnShares
+    recoveryCollateralAfter.locked !==
+      recoveryCollateralBefore.locked - recoveryBorrowQuote.collateralShares ||
+    recoveryCollateralAfter.balance !== recoveryCollateralBefore.balance - recoveryQuote.burnShares
   ) {
     throw new Error(
       "Permissionless recovery did not delete the loan and distribute its bounded penalty."
     );
   }
+
+  assert.deepEqual(await walletLoans(), []);
+  assert.equal(await readStatics("nextPositionId"), nextPositionBeforeCredit);
+
+  const createGaugePosition = await send(
+    deployment.contracts.diamond,
+    buildCreatePositionCall(account.address),
+    positionCreationFee
+  );
+  assert.ok(createGaugePosition.simulationData);
+  const gaugePositionId = decodeFunctionResult({
+    abi: staticsAbi,
+    functionName: "createPosition",
+    data: createGaugePosition.simulationData,
+  });
+  assert.equal(
+    (await readStatics("ownerOf", gaugePositionId)).toLowerCase(),
+    account.address.toLowerCase()
+  );
+  assert.equal(await readStatics("activeLegCount", gaugePositionId), 0n);
 
   const canonicalPool = await publicClient.readContract({
     address: deployment.contracts.diamond,
@@ -1141,16 +1078,36 @@ try {
     throw new Error("Wallet-funded PositionManager NFT did not match its reviewed liquidity.");
   }
 
+  const readGauge = (functionName, ...args) =>
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsRangeGaugeAbi,
+      functionName,
+      args,
+    });
+  const gaugePoolId = canonicalPool.poolId;
+  const gaugeManager = deployment.liquidity.contracts.liquidityManager;
   await send(
     deployment.liquidity.contracts.positionManager,
-    buildApproveV4PositionCall(deployment.contracts.diamond, walletLpTokenId)
+    buildApproveV4PositionCall(gaugeManager, walletLpTokenId)
   );
-  await send(
+  const attached = await send(
     deployment.contracts.diamond,
-    buildStakeLiquidityPositionCall(loanPositionId, walletLpTokenId)
+    buildAttachRangeLiquidityCall(gaugePositionId, gaugePoolId, walletLpTokenId)
   );
-  await publicClient.request({ method: "evm_mine" });
-  await send(deployment.contracts.diamond, buildActivateLiquidityPositionCall(walletLpTokenId));
+  const [attachedEvent] = parseEventLogs({
+    abi: staticsRangeGaugeAbi,
+    eventName: "ManagedLiquidityAttached",
+    logs: attached.receipt.logs,
+    strict: true,
+  });
+  assert.equal(attachedEvent?.args.posmTokenId, walletLpTokenId);
+  assert.equal(attachedEvent.args.manager.toLowerCase(), gaugeManager.toLowerCase());
+  const gaugeLeg = await readGauge("lpLeg", gaugePositionId, gaugePoolId);
+  assert.equal(gaugeLeg.posmTokenId, walletLpTokenId);
+  assert.equal(gaugeLeg.liquidity, walletLpLiquidity);
+  const [gaugePools] = await readGauge("positionGaugePools", gaugePositionId, 0n, 1n);
+  assert.deepEqual(gaugePools, [gaugePoolId]);
   const increaseMaximums = [parseEther("0.002"), parseEther("0.002")];
   const increaseLiquidity =
     (maximumLiquidityForAmounts(
@@ -1174,21 +1131,16 @@ try {
   }
   const increaseResult = await send(
     deployment.contracts.diamond,
-    buildIncreaseStakedLiquidityCall(
-      loanPositionId,
-      walletLpTokenId,
-      {
-        liquidityDelta: increaseLiquidity,
-        amount0Max: increaseMaximums[0],
-        amount1Max: increaseMaximums[1],
-        deadline: BigInt(permitExpiration),
-      },
-      account.address
-    )
+    buildIncreaseRangeLiquidityCall(gaugePositionId, gaugePoolId, {
+      liquidity: increaseLiquidity,
+      amount0Maximum: increaseMaximums[0],
+      amount1Maximum: increaseMaximums[1],
+      deadline: BigInt(permitExpiration),
+    })
   );
   const increasedEvents = parseEventLogs({
-    abi: staticsAbi,
-    eventName: "StakedLiquidityIncreased",
+    abi: staticsRangeGaugeAbi,
+    eventName: "ManagedLiquidityChanged",
     logs: increaseResult.receipt.logs,
     strict: true,
   });
@@ -1246,96 +1198,133 @@ try {
       ],
     })
   );
-  const pendingLpRewards = await publicClient.readContract({
-    account: account.address,
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "pendingLiquidityRewards",
-    args: [loanPositionId, walletLpTokenId],
-  });
-  if (pendingLpRewards[1] === 0n && pendingLpRewards[3] === 0n) {
-    throw new Error("A real canonical swap did not accrue LP NFT rewards.");
-  }
-  const lpRewardBalancesBefore = await Promise.all([
-    publicClient.readContract({
-      address: pendingLpRewards[0],
-      abi: basketTokenAbi,
-      functionName: "balanceOf",
-      args: [account.address],
-    }),
-    publicClient.readContract({
-      address: pendingLpRewards[2],
-      abi: basketTokenAbi,
-      functionName: "balanceOf",
-      args: [account.address],
-    }),
-  ]);
-  const lpClaimResult = await send(
+  const nativeLpFees = await readGauge("previewNativeLpFees", gaugePositionId, gaugePoolId);
+  assert.ok(nativeLpFees.some((amount) => amount > 0n));
+  const feeBalancesBefore = await Promise.all(poolTokens.map((token) => balanceOf(token)));
+  const collected = await send(
     deployment.contracts.diamond,
-    buildClaimLiquidityRewardsCall(
-      loanPositionId,
-      walletLpTokenId,
-      account.address,
-      pendingLpRewards[1],
-      pendingLpRewards[3]
+    buildCollectRangeNativeFeesCall(
+      gaugePositionId,
+      gaugePoolId,
+      ...nativeLpFees.map(minimum),
+      BigInt(permitExpiration)
     )
   );
-  const lpClaimEvents = parseEventLogs({
-    abi: staticsAbi,
-    eventName: "LiquidityRewardClaimed",
-    logs: lpClaimResult.receipt.logs,
+  const [feeEvent] = parseEventLogs({
+    abi: staticsRangeGaugeAbi,
+    eventName: "ManagedLiquidityFeesCollected",
+    logs: collected.receipt.logs,
     strict: true,
   });
-  const [pendingLpRewardsAfter, lpRewardBalancesAfter] = await Promise.all([
-    publicClient.readContract({
-      account: account.address,
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "pendingLiquidityRewards",
-      args: [loanPositionId, walletLpTokenId],
-    }),
-    Promise.all([
-      publicClient.readContract({
-        address: pendingLpRewards[0],
-        abi: basketTokenAbi,
-        functionName: "balanceOf",
-        args: [account.address],
-      }),
-      publicClient.readContract({
-        address: pendingLpRewards[2],
-        abi: basketTokenAbi,
-        functionName: "balanceOf",
-        args: [account.address],
-      }),
-    ]),
-  ]);
-  if (
-    lpClaimEvents.length === 0 ||
-    pendingLpRewardsAfter[1] !== 0n ||
-    pendingLpRewardsAfter[3] !== 0n ||
-    lpRewardBalancesAfter[0] - lpRewardBalancesBefore[0] < pendingLpRewards[1] ||
-    lpRewardBalancesAfter[1] - lpRewardBalancesBefore[1] < pendingLpRewards[3]
-  ) {
-    throw new Error("LP reward claim did not clear and transfer its reviewed outputs.");
-  }
+  assert.equal(feeEvent?.args.posmTokenId, walletLpTokenId);
+  const feeBalancesAfter = await Promise.all(poolTokens.map((token) => balanceOf(token)));
+  assert.deepEqual(
+    feeBalancesAfter.map((balance, i) => balance - feeBalancesBefore[i]),
+    [feeEvent.args.amount0, feeEvent.args.amount1]
+  );
+
+  const lpRewardAsset = deployment.contracts.dollar;
   await send(
     deployment.contracts.diamond,
-    buildUnstakeLiquidityPositionCall(loanPositionId, walletLpTokenId, account.address)
+    buildSetGaugeRewardAssetAllowedCall(lpRewardAsset, true)
   );
-  const returnedLpOwner = await publicClient.readContract({
-    address: deployment.liquidity.contracts.positionManager,
-    abi: v4PositionManagerReadAbi,
-    functionName: "ownerOf",
-    args: [walletLpTokenId],
+  const appended = await send(
+    deployment.contracts.diamond,
+    buildAppendPoolRewardAssetCall(gaugePoolId, lpRewardAsset)
+  );
+  const [slotEvent] = parseEventLogs({
+    abi: staticsRangeGaugeAbi,
+    eventName: "PoolRewardAssetAppended",
+    logs: appended.receipt.logs,
+    strict: true,
   });
-  if (returnedLpOwner.toLowerCase() !== account.address.toLowerCase()) {
-    throw new Error("Unstaking did not return the LP NFT to its wallet owner.");
+  assert.equal(slotEvent?.args.poolId, gaugePoolId);
+  assert.ok(slotEvent.args.slot > 0);
+  const rewardSlot = slotEvent.args.slot;
+  const lpFunding = parseEther("0.01");
+  await approve(lpRewardAsset, deployment.contracts.diamond, lpFunding);
+  await send(
+    deployment.contracts.diamond,
+    buildFundPoolRewardCall(gaugePoolId, rewardSlot, lpFunding, 60n, 0)
+  );
+  await publicClient.request({ method: "evm_increaseTime", params: [60] });
+  await publicClient.request({ method: "evm_mine" });
+  const previewLpRewards = () => readGauge("previewLpRewards", gaugePositionId, gaugePoolId);
+  const pendingLpReward = (await previewLpRewards()).amounts[rewardSlot];
+  assert.ok(pendingLpReward > 0n);
+  const lpRewardBalance = await balanceOf(lpRewardAsset);
+  const claimedLp = await send(
+    deployment.contracts.diamond,
+    buildClaimRangeLpRewardsCall(
+      gaugePositionId,
+      gaugePoolId,
+      [rewardSlot],
+      [pendingLpReward],
+      account.address
+    )
+  );
+  const [claimedLpEvent] = parseEventLogs({
+    abi: staticsRangeGaugeAbi,
+    eventName: "LpRewardsClaimed",
+    logs: claimedLp.receipt.logs,
+    strict: true,
+  });
+  assert.equal(claimedLpEvent?.args.slot, rewardSlot);
+  assert.ok(claimedLpEvent.args.received >= pendingLpReward);
+  assert.equal((await balanceOf(lpRewardAsset)) - lpRewardBalance, claimedLpEvent.args.received);
+
+  const principalBeforeExit = await Promise.all(poolTokens.map((token) => balanceOf(token)));
+  const gaugeExit = await send(
+    deployment.contracts.diamond,
+    buildExitRangeLiquidityCall(gaugePositionId, gaugePoolId, 0n, 0n, BigInt(permitExpiration))
+  );
+  const [exitEvent] = parseEventLogs({
+    abi: staticsRangeGaugeAbi,
+    eventName: "ManagedLiquidityExited",
+    logs: gaugeExit.receipt.logs,
+    strict: true,
+  });
+  assert.equal(exitEvent?.args.posmTokenId, walletLpTokenId);
+  const principalAfterExit = await Promise.all(poolTokens.map((token) => balanceOf(token)));
+  assert.ok(principalAfterExit.every((balance, i) => balance > principalBeforeExit[i]));
+  const exitedGaugeLeg = await readGauge("lpLeg", gaugePositionId, gaugePoolId);
+  assert.equal(exitedGaugeLeg.liquidity, 0n);
+  await assert.rejects(
+    publicClient.readContract({
+      address: deployment.liquidity.contracts.positionManager,
+      abi: v4PositionManagerReadAbi,
+      functionName: "ownerOf",
+      args: [walletLpTokenId],
+    })
+  );
+  const lastLpReward = (await previewLpRewards()).amounts[rewardSlot];
+  if (lastLpReward > 0n) {
+    await send(
+      deployment.contracts.diamond,
+      buildClaimRangeLpRewardsCall(
+        gaugePositionId,
+        gaugePoolId,
+        [rewardSlot],
+        [lastLpReward],
+        account.address
+      )
+    );
   }
+  assert.equal(await readStatics("activeLegCount", gaugePositionId), 0n);
+  await send(deployment.contracts.diamond, buildClosePositionCall(gaugePositionId));
+  await assert.rejects(readStatics("ownerOf", gaugePositionId));
 
   const combinedShares = parseEther("0.04");
+  const [currentSqrtPrice] = await publicClient.readContract({
+    address: deployment.liquidity.contracts.stateView,
+    abi: v4StateViewReadAbi,
+    functionName: "getSlot0",
+    args: [gaugePoolId],
+  });
+  const walletBeforeCombined = await readWalletShares();
   const combinedLiquidity =
     (maximumLiquidityForAmounts(
-      slot0[0],
+      currentSqrtPrice,
       lpTickLower,
       lpTickUpper,
       parseEther("0.002"),
@@ -1381,7 +1370,7 @@ try {
         asset: deployment.contracts.dollar,
         currency0: canonicalPool.currency0,
         currency1: canonicalPool.currency1,
-        sqrtPriceX96: slot0[0],
+        sqrtPriceX96: currentSqrtPrice,
         tickLower: lpTickLower,
         tickUpper: lpTickUpper,
         liquidity: combinedLiquidity,
@@ -1393,28 +1382,23 @@ try {
   const combinedResult = await send(
     deployment.contracts.diamond,
     buildBorrowAndProvideLiquidityCall(
-      loanPositionId,
       fixture.basketId,
       combinedShares,
       combinedQuote.pools,
-      account.address
+      recoveryAccount.address
     )
   );
   if (!combinedResult.simulationData) {
     throw new Error("Borrow-to-liquidity simulation returned no result.");
   }
   const [combinedLoanId, combinedTokenIds] = decodeFunctionResult({
-    abi: staticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "borrowAndProvideLiquidity",
     data: combinedResult.simulationData,
   });
+  assert.equal(combinedTokenIds.length, 1);
   const [combinedLoan, combinedLpOwner] = await Promise.all([
-    publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "loan",
-      args: [combinedLoanId],
-    }),
+    readCredit("loan", combinedLoanId),
     publicClient.readContract({
       address: deployment.liquidity.contracts.positionManager,
       abi: v4PositionManagerReadAbi,
@@ -1423,14 +1407,28 @@ try {
     }),
   ]);
   if (
-    combinedTokenIds.length !== 1 ||
+    combinedLoan.borrower.toLowerCase() !== account.address.toLowerCase() ||
     combinedLoan.collateralShares !== combinedQuote.borrow.collateralShares ||
-    combinedLpOwner.toLowerCase() !== account.address.toLowerCase()
+    combinedLpOwner.toLowerCase() !== recoveryAccount.address.toLowerCase()
   ) {
     throw new Error(
       "Atomic borrow-to-liquidity did not create its verified loan and wallet LP NFT."
     );
   }
+  const [provided] = parseEventLogs({
+    abi: staticsWalletCreditAbi,
+    eventName: "BorrowedLiquidityProvided",
+    logs: combinedResult.receipt.logs,
+    strict: true,
+  });
+  assert.equal(provided?.args.loanId, combinedLoanId);
+  assert.equal(provided.args.borrower.toLowerCase(), account.address.toLowerCase());
+  assert.equal(provided.args.lpRecipient.toLowerCase(), recoveryAccount.address.toLowerCase());
+  assert.deepEqual(await walletLoans(), [combinedLoanId]);
+  assert.equal(
+    (await readWalletShares()).locked,
+    walletBeforeCombined.locked + combinedLoan.collateralShares
+  );
   await send(
     deployment.contracts.dollar,
     encodeFunctionData({
@@ -1440,6 +1438,129 @@ try {
     })
   );
   await send(deployment.contracts.diamond, buildRepayCall(combinedLoanId));
+  assert.equal((await readWalletShares()).locked, walletBeforeCombined.locked);
+  assert.deepEqual(await walletLoans(), []);
+
+  const holderAsset = deployment.contracts.dollar;
+  const holderEarned = () =>
+    readHolder("basketHolderEarned", fixture.basketId, account.address, holderAsset);
+  const holderReserve = () =>
+    readHolder("basketHolderRewardReserve", fixture.basketId, holderAsset);
+  const [matureShares] = await readWalletEligibility();
+  assert.ok(matureShares > 0n);
+  const earnedBeforeMint = await holderEarned();
+  await mintWalletShares(fixture.basketId, holderAsset, parseEther("0.1"));
+  assert.ok((await holderEarned()) > earnedBeforeMint);
+  const holderFunding = parseEther("0.01");
+  await approve(holderAsset, deployment.contracts.diamond, holderFunding);
+  const funding = await send(
+    deployment.contracts.diamond,
+    buildFundBasketHolderRewardsCall(fixture.basketId, holderAsset, holderFunding)
+  );
+  const [fundedEvent] = parseEventLogs({
+    abi: staticsBasketHolderRewardsAbi,
+    eventName: "BasketHolderRewardsFunded",
+    logs: funding.receipt.logs,
+    strict: true,
+  });
+  assert.equal(fundedEvent?.args.amount, holderFunding);
+  assert.equal(fundedEvent.args.funder.toLowerCase(), account.address.toLowerCase());
+
+  const walletBeforeExit = await readWalletShares();
+  const walletExitQuote = await readStatics(
+    "quoteRedeem",
+    fixture.basketId,
+    walletBeforeExit.spendable
+  );
+  const walletEarnedBeforeExit = await holderEarned();
+  await send(
+    deployment.contracts.diamond,
+    buildRedeemCall(
+      fixture.basketId,
+      walletBeforeExit.spendable,
+      account.address,
+      walletExitQuote.map(minimum)
+    )
+  );
+  assert.equal((await readWalletShares()).balance, 0n);
+  const walletCredit = await holderEarned();
+  assert.ok(walletCredit >= walletEarnedBeforeExit && walletCredit > 0n);
+
+  await send(deployment.contracts.diamond, buildSetBasketHolderThirdPartyClaimsAllowedCall(false));
+  assert.equal(await readHolder("basketHolderThirdPartyClaimsAllowed", account.address), false);
+  const claimFor = buildClaimBasketHolderRewardForCall(
+    fixture.basketId,
+    account.address,
+    holderAsset
+  );
+  await assert.rejects(
+    publicClient.call({
+      account: recoveryAccount.address,
+      to: deployment.contracts.diamond,
+      data: claimFor,
+    })
+  );
+  assert.equal(await holderEarned(), walletCredit);
+
+  const [holderBalanceBefore, reserveBeforeClaim] = await Promise.all([
+    balanceOf(holderAsset),
+    holderReserve(),
+  ]);
+  const holderConstituentIndex = configuredBasket.assets.findIndex(
+    (asset) => asset.toLowerCase() === holderAsset.toLowerCase()
+  );
+  assert.ok(holderConstituentIndex >= 0, "Holder reward asset must be a basket constituent.");
+  const holderPosition = holderConstituentIndex + 1;
+  const constituentCount = configuredBasket.assets.length;
+  const holderClaim = await send(
+    deployment.contracts.diamond,
+    buildClaimBasketHolderRewardsCall(
+      fixture.basketId,
+      buildBasketHolderRewardMask([holderPosition], constituentCount),
+      constituentCount
+    )
+  );
+  assert.deepEqual(
+    decodeFunctionResult({
+      abi: staticsBasketHolderRewardsAbi,
+      functionName: "claimBasketHolderRewards",
+      data: holderClaim.simulationData,
+    }),
+    Array.from({ length: constituentCount + 1 }, (_, position) =>
+      position === holderPosition ? walletCredit : 0n
+    )
+  );
+  const [holderPaid] = parseEventLogs({
+    abi: staticsBasketHolderRewardsAbi,
+    eventName: "BasketHolderRewardClaimed",
+    logs: holderClaim.receipt.logs,
+    strict: true,
+  });
+  const dust = parseEventLogs({
+    abi: staticsBasketHolderRewardsAbi,
+    eventName: "BasketHolderRewardDustRouted",
+    logs: holderClaim.receipt.logs,
+    strict: true,
+  });
+  assert.equal(holderPaid?.args.account.toLowerCase(), account.address.toLowerCase());
+  assert.equal(holderPaid.args.asset.toLowerCase(), holderAsset.toLowerCase());
+  assert.equal(holderPaid.args.amount, walletCredit);
+  assert.equal((await balanceOf(holderAsset)) - holderBalanceBefore, walletCredit);
+  assert.equal(
+    reserveBeforeClaim - (await holderReserve()),
+    walletCredit + dust.reduce((sum, event) => sum + event.args.amount, 0n)
+  );
+  assert.equal(await holderEarned(), 0n);
+  await send(deployment.contracts.diamond, buildSetBasketHolderThirdPartyClaimsAllowedCall(true));
+  const repeatClaim = await send(deployment.contracts.diamond, claimFor, 0n, recoveryWalletClient);
+  assert.equal(
+    decodeFunctionResult({
+      abi: staticsBasketHolderRewardsAbi,
+      functionName: "claimBasketHolderRewardFor",
+      data: repeatClaim.simulationData,
+    }),
+    0n
+  );
 
   const wethBasketId = await publicClient.readContract({
     address: deployment.contracts.diamond,
@@ -1488,10 +1609,19 @@ try {
       recoveryPenaltyBps: 500,
       loanDuration: 30 * 24 * 60 * 60,
     },
-    [{ sqrtPriceAssetPerBasketX96: Q96, pairedAssetAmount: parseEther("1") }],
+    [
+      {
+        lpFee: 3_000,
+        tickSpacing: 60,
+        sqrtPriceAssetPerBasketX96: Q96,
+        pairedAssetAmount: parseEther("1"),
+        activateManagedPol: true,
+      },
+    ],
     [wethLaunchMaximum],
     (await publicClient.getBlock()).timestamp + 3_600n,
-    currentCreationFee
+    currentCreationFee,
+    await readStatics("protocolPolActivationFee")
   );
   const wethBasketCreationResult = await send(
     deployment.contracts.diamond,
@@ -1591,12 +1721,35 @@ try {
   ) {
     throw new Error("Atomic create-and-stake did not persist both selected reward assets.");
   }
+  const [portfolio, [globalAssets]] = await Promise.all([
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsPositionPortfolioAbi,
+      functionName: "positionPortfolioCounts",
+      args: [stakingPositionId],
+    }),
+    publicClient.readContract({
+      address: deployment.contracts.diamond,
+      abi: staticsPositionPortfolioAbi,
+      functionName: "globalRewardAssetsOfPosition",
+      args: [stakingPositionId, 0n, 2n],
+    }),
+  ]);
+  assert.deepEqual(portfolio, {
+    globalRewardAssetCount: 2n,
+    riskSeriesCount: 0n,
+    morphoMarketCount: 0n,
+  });
+  assert.deepEqual(
+    globalAssets.map((asset) => asset.toLowerCase()),
+    initialSelections.map((asset) => asset.toLowerCase())
+  );
   const activationSelections = await Promise.all(
     initialSelections.map((asset) =>
       publicClient.readContract({
         account: account.address,
         address: deployment.contracts.diamond,
-        abi: staticsAbi,
+        abi: staticsPositionMarketAbi,
         functionName: "rewardSelection",
         args: [stakingPositionId, asset],
       })
@@ -1612,62 +1765,23 @@ try {
   });
   await publicClient.request({ method: "evm_mine" });
 
-  const mintForReward = async (shares) => {
-    const quote = await publicClient.readContract({
-      address: deployment.contracts.diamond,
-      abi: staticsAbi,
-      functionName: "quoteMint",
-      args: [fixture.basketId, shares],
-    });
-    const maximums = quote.map(maximum);
-    await send(
-      deployment.contracts.dollar,
-      encodeFunctionData({
-        abi: staticsDollarTokenAbi,
-        functionName: "approve",
-        args: [deployment.contracts.diamond, maximums[0]],
-      })
-    );
-    await send(
+  const generateGlobalLoanFee = async (basketId, asset) => {
+    // Loan origination fees enter the global non-swap books. Basket mint fees enter the holder books.
+    await mintWalletShares(basketId, asset, parseEther("0.1"));
+    const borrowed = await send(
       deployment.contracts.diamond,
-      buildMintCall(fixture.basketId, shares, account.address, maximums)
+      buildBorrowCall(basketId, parseEther("0.05"), account.address)
     );
+    const [loanId, principals] = decodeFunctionResult({
+      abi: staticsWalletCreditAbi,
+      functionName: "borrow",
+      data: borrowed.simulationData,
+    });
+    await approve(asset, deployment.contracts.diamond, principals[0]);
+    await send(deployment.contracts.diamond, buildRepayCall(loanId));
   };
-
-  await mintForReward(parseEther("0.1"));
-  const wethRewardShares = parseEther("0.1");
-  const wethRewardQuote = await publicClient.readContract({
-    address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "quoteMint",
-    args: [wethBasketId, wethRewardShares],
-  });
-  const wethRewardMaximums = wethRewardQuote.map(maximum);
-  const wethRewardBalance = await publicClient.readContract({
-    address: deployment.contracts.weth,
-    abi: wethAbi,
-    functionName: "balanceOf",
-    args: [account.address],
-  });
-  if (wethRewardBalance < wethRewardMaximums[0]) {
-    await send(
-      deployment.contracts.weth,
-      encodeFunctionData({ abi: wethAbi, functionName: "deposit" }),
-      wethRewardMaximums[0] - wethRewardBalance
-    );
-  }
-  await send(
-    deployment.contracts.weth,
-    encodeFunctionData({
-      abi: wethAbi,
-      functionName: "approve",
-      args: [deployment.contracts.diamond, wethRewardMaximums[0]],
-    })
-  );
-  await send(
-    deployment.contracts.diamond,
-    buildMintCall(wethBasketId, wethRewardShares, account.address, wethRewardMaximums)
-  );
+  await generateGlobalLoanFee(fixture.basketId, deployment.contracts.dollar);
+  await generateGlobalLoanFee(wethBasketId, deployment.contracts.weth);
 
   const selectedRewards = [deployment.contracts.dollar, deployment.contracts.weth];
   const pendingBothAssets = await publicClient.readContract({
@@ -1678,7 +1792,7 @@ try {
     args: [stakingPositionId, selectedRewards],
   });
   if (pendingBothAssets.some((pending) => pending === 0n)) {
-    throw new Error("Fee-bearing mints did not accrue both selected reward assets.");
+    throw new Error("Loan origination fees did not accrue both selected global reward assets.");
   }
   const selectedReward = [deployment.contracts.dollar];
   const pendingBeforeOptOut = await publicClient.readContract({
@@ -1689,7 +1803,7 @@ try {
     args: [stakingPositionId, selectedReward],
   });
   if (pendingBeforeOptOut[0] === 0n) {
-    throw new Error("A confirmed fee-bearing basket mint did not accrue selected Dollar rewards.");
+    throw new Error("A confirmed Dollar loan did not accrue selected global rewards.");
   }
   await send(
     deployment.contracts.diamond,
@@ -1705,7 +1819,7 @@ try {
   if (pendingAfterOptOut[0] !== pendingBeforeOptOut[0]) {
     throw new Error("Reward opt-out did not preserve already earned Dollar rewards.");
   }
-  await mintForReward(parseEther("0.1"));
+  await generateGlobalLoanFee(fixture.basketId, deployment.contracts.dollar);
   const pendingAfterFutureFee = await publicClient.readContract({
     account: account.address,
     address: deployment.contracts.diamond,
@@ -1792,19 +1906,16 @@ try {
   ) {
     throw new Error("Multi-asset reward claim did not clear and transfer both reviewed assets.");
   }
-  const restakedPosition = await publicClient.readContract({
-    account: account.address,
+  const refreshedSelection = await publicClient.readContract({
     address: deployment.contracts.diamond,
-    abi: staticsAbi,
-    functionName: "stakePosition",
-    args: [stakingPositionId],
+    abi: staticsPositionMarketAbi,
+    functionName: "rewardSelection",
+    args: [stakingPositionId, selectedReward[0]],
   });
-  const latestBlock = await publicClient.getBlock({ blockTag: "latest" });
-  if (restakedPosition.unstakeAvailableAt <= latestBlock.timestamp) {
-    throw new Error("Reward opt-in did not restart the authoritative onchain cooldown.");
-  }
-  await publicClient.request({ method: "evm_increaseTime", params: [86_400] });
-  await publicClient.request({ method: "evm_mine" });
+  assert.equal(refreshedSelection.eligibleStake, 0n);
+  assert.equal(refreshedSelection.pendingStake, stakeAmount);
+  assert.ok(refreshedSelection.eligibleAt > Number((await publicClient.getBlock()).timestamp));
+  const beforeUnstake = await balanceOf(deployment.contracts.weth);
   await send(
     deployment.contracts.diamond,
     buildUnstakeCall(stakingPositionId, stakeAmount, account.address)
@@ -1813,7 +1924,7 @@ try {
     publicClient.readContract({
       account: account.address,
       address: deployment.contracts.diamond,
-      abi: staticsAbi,
+      abi: staticsPositionMarketAbi,
       functionName: "stakePosition",
       args: [stakingPositionId],
     }),
@@ -1834,7 +1945,7 @@ try {
   if (
     endingStake.stakedBalance !== 0n ||
     endingSelections.length !== 0 ||
-    endingStakeBalance < stakeAmount
+    endingStakeBalance - beforeUnstake !== stakeAmount
   ) {
     throw new Error("Full unstake did not return WETH and clear active reward selections.");
   }
@@ -1955,7 +2066,7 @@ try {
   }
 
   console.log(
-    "Local protocol integration passed: Dollar, pegged USDG mint and redemption, basket creation, collateral, lending, multi-asset rewards, canonical LP NFT lifecycle, LP claims, and borrow-to-liquidity confirmed."
+    "Local protocol integration passed: Dollar and USDG, wallet basket issuance and redemption, wallet loans and rewards, global staking, canonical LP fees and gauge rewards, and borrow-to-liquidity."
   );
 } finally {
   anvil.kill("SIGTERM");

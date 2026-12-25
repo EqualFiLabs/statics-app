@@ -1,11 +1,17 @@
-import { BasketStatus } from "@statics-protocol/sdk";
+import { BasketStatus, staticsLendingErrorAbi } from "@statics-protocol/sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Address, PublicClient } from "viem";
+import {
+  ContractFunctionRevertedError,
+  encodeErrorResult,
+  type Address,
+  type PublicClient,
+} from "viem";
 
 import type { BasketRecord } from "@/lib/baskets/baskets";
 import type { DollarDeployment } from "@/lib/dollar/deployment";
 import {
   deriveLoanActionAvailability,
+  describeLoanError,
   hasExtensionExcess,
   isCurrentBorrowQuote,
   isCurrentExtensionQuote,
@@ -16,23 +22,25 @@ import {
   readBorrowDestination,
   validateExtensionGrossAmounts,
 } from "@/lib/loans/loans";
-import type { PositionCatalog } from "@/lib/positions/positions";
 
 const mocks = vi.hoisted(() => ({
-  loadPositionCatalog: vi.fn(),
+  loadBasketCatalog: vi.fn(),
   loadRecoverableLoanIds: vi.fn(),
+  loadWalletLoanIds: vi.fn(),
 }));
 
-vi.mock("@/lib/positions/positions", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/positions/positions")>();
-  return { ...actual, loadPositionCatalog: mocks.loadPositionCatalog };
+vi.mock("@/lib/baskets/baskets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/baskets/baskets")>();
+  return { ...actual, loadBasketCatalog: mocks.loadBasketCatalog };
 });
 
 vi.mock("@/lib/indexer/statics", () => ({
   loadRecoverableLoanIds: mocks.loadRecoverableLoanIds,
+  loadWalletLoanIds: mocks.loadWalletLoanIds,
 }));
 
 const wallet = "0x0000000000000000000000000000000000000001" as Address;
+const borrower = "0x0000000000000000000000000000000000000099" as Address;
 const diamond = "0x0000000000000000000000000000000000000002" as Address;
 const basketToken = "0x0000000000000000000000000000000000000003" as Address;
 const asset = "0x0000000000000000000000000000000000000004" as Address;
@@ -53,6 +61,7 @@ const basket = {
   status: BasketStatus.Active,
   totalSupply: 100n,
   walletBalance: 0n,
+  spendableBalance: 0n,
   constituents: [
     {
       token: {
@@ -62,6 +71,7 @@ const basket = {
         decimals: 6,
         metadataAvailable: true,
       },
+      impaired: false,
       bundleAmount: 1_000_000n,
       vaultBalance: 100_000_000n,
       walletBalance: 20_000_000n,
@@ -75,6 +85,7 @@ const basket = {
         decimals: 18,
         metadataAvailable: true,
       },
+      impaired: true,
       bundleAmount: 1n,
       vaultBalance: 100n,
       walletBalance: 20n,
@@ -118,14 +129,38 @@ const deployment = {
 } satisfies DollarDeployment;
 
 describe("loan lifecycle state", () => {
+  it("explains the wallet borrower authorization error from revert data", () => {
+    const data = encodeErrorResult({
+      abi: staticsLendingErrorAbi,
+      errorName: "UnauthorizedBorrower",
+      args: [9n, wallet],
+    });
+    const error = new ContractFunctionRevertedError({ abi: [], data, functionName: "extend" });
+    expect(describeLoanError(error)).toBe(
+      "Only the borrowing wallet can extend this loan. (UnauthorizedBorrower)"
+    );
+  });
+
+  it("explains invalid packed extension fees from revert data", () => {
+    const data = encodeErrorResult({
+      abi: staticsLendingErrorAbi,
+      errorName: "InvalidPackedAmounts",
+    });
+    const error = new ContractFunctionRevertedError({ abi: [], data, functionName: "extend" });
+    expect(describeLoanError(error)).toBe(
+      "The extension requires a valid amount for each principal asset. Review a new quote. (InvalidPackedAmounts)"
+    );
+  });
+
   it("accepts only the supported borrow destination hint", () => {
     expect(readBorrowDestination("liquidity")).toBe("liquidity");
     expect(readBorrowDestination(["wallet", "liquidity"])).toBe("wallet");
     expect(readBorrowDestination("somewhere-else")).toBe("wallet");
   });
   beforeEach(() => {
-    mocks.loadPositionCatalog.mockReset();
+    mocks.loadBasketCatalog.mockReset();
     mocks.loadRecoverableLoanIds.mockReset().mockResolvedValue([]);
+    mocks.loadWalletLoanIds.mockReset().mockRejectedValue(new Error("Indexer unavailable"));
   });
 
   it("uses the protocol's strict maturity and recovery boundaries", () => {
@@ -165,13 +200,13 @@ describe("loan lifecycle state", () => {
     expect(validateExtensionGrossAmounts([5n], [5n, 7n])).toContain("one gross");
   });
 
-  it("sequences one exact asset approval before repayment execution", () => {
+  it("sequences an exact asset approval and allows a third party to repay", () => {
     expect(
       deriveLoanActionAvailability({
         mode: "repay",
         quoteState: "ready",
         timeline: "active",
-        walletOwned: true,
+        walletOwned: false,
         requirements: [5n, 7n],
         balances: [10n, 10n],
         allowances: [5n, 6n],
@@ -186,12 +221,32 @@ describe("loan lifecycle state", () => {
         mode: "repay",
         quoteState: "ready",
         timeline: "active",
-        walletOwned: true,
+        walletOwned: false,
         requirements: [5n, 7n],
         balances: [10n, 10n],
         allowances: [5n, 7n],
       })
     ).toMatchObject({ kind: "execute", label: "Repay loan" });
+  });
+
+  it("requires spendable wallet shares and only permits the borrower to extend", () => {
+    const input = {
+      mode: "borrow",
+      amount: 11n,
+      quoteState: "ready",
+      basketStatus: BasketStatus.Active,
+      availableCollateral: 10n,
+    } as const;
+    expect(deriveLoanActionAvailability(input).kind).toBe("blocked");
+    expect(deriveLoanActionAvailability({ ...input, amount: 10n }).kind).toBe("execute");
+    expect(
+      deriveLoanActionAvailability({
+        mode: "extend",
+        quoteState: "ready",
+        timeline: "active",
+        walletOwned: false,
+      }).kind
+    ).toBe("blocked");
   });
 
   it("blocks premature recovery and extension after maturity", () => {
@@ -213,40 +268,29 @@ describe("loan lifecycle state", () => {
     ).toMatchObject({ kind: "blocked", label: "Extension unavailable" });
   });
 
-  it("combines owned portfolio loans with indexed recoverable discovery", async () => {
-    const positionCatalog = {
-      positions: [
-        {
-          positionId: 17n,
-          collateral: [],
-          loanIds: [1n],
-        },
-      ],
-      baskets: [basket],
-    } as unknown as PositionCatalog;
-    mocks.loadPositionCatalog.mockResolvedValue(positionCatalog);
+  it("combines borrower discovery, public recovery, and direct loan lookup", async () => {
+    mocks.loadBasketCatalog.mockResolvedValue({ baskets: [basket], warning: null });
     mocks.loadRecoverableLoanIds.mockResolvedValue([3n]);
 
-    const getContractEvents = vi.fn();
+    const getContractEvents = vi.fn(async ({ eventName }) =>
+      eventName === "LoanOriginated" ? [{ args: { loanId: 1n } }] : []
+    );
     const readContract = vi.fn(
       async ({ functionName, args }: { functionName: string; args?: readonly unknown[] }) => {
         if (functionName === "recoveryGracePeriod") return 3_600n;
         if (functionName === "loan") {
           const loanId = args?.[0] as bigint;
           return {
-            positionId: loanId === 1n ? 17n : 99n,
+            borrower: loanId === 1n ? wallet : borrower,
             basketId: 0n,
             collateralShares: 90n,
+            debtShares: 80n,
+            penaltyShares: 5n,
             feeShares: 1n,
-            maturity: loanId === 1n ? 6_000n : 1_000n,
+            maturity: loanId === 3n ? 1_000n : 6_000n,
             assets: [asset, secondAsset],
             principals: [75n, 65n],
           };
-        }
-        if (functionName === "ownerOf") {
-          return (args?.[0] as bigint) === 17n
-            ? wallet
-            : "0x0000000000000000000000000000000000000099";
         }
         if (functionName === "balanceOf") return 100n;
         if (functionName === "allowance") return 50n;
@@ -260,7 +304,8 @@ describe("loan lifecycle state", () => {
         getBlock: vi.fn().mockResolvedValue({ number: 100n, timestamp: 5_000n }),
       } as unknown as PublicClient,
       deployment,
-      wallet
+      wallet,
+      2n
     );
 
     expect(catalog.ownedLoans.map((loan) => loan.loanId)).toEqual([1n]);
@@ -269,10 +314,57 @@ describe("loan lifecycle state", () => {
       secondAsset,
     ]);
     expect(catalog.publicRecoverableLoans.map((loan) => loan.loanId)).toEqual([3n]);
-    expect(readContract).not.toHaveBeenCalledWith(
-      expect.objectContaining({ functionName: "loan", args: [2n] })
+    expect(catalog.ownedLoans[0]?.assets.map((item) => item.repaymentAmount)).toEqual([75n, 0n]);
+    expect(catalog.requestedLoan).toMatchObject({ loanId: 2n, borrower, walletOwned: false });
+    expect(getContractEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: diamond,
+        args: { borrower: wallet },
+        fromBlock: 1n,
+        toBlock: 100n,
+      })
     );
-    expect(getContractEvents).not.toHaveBeenCalled();
+  });
+
+  it("loads an explicit loan ID when log and indexer discovery are unavailable", async () => {
+    mocks.loadBasketCatalog.mockResolvedValue({ baskets: [basket], warning: null });
+    mocks.loadRecoverableLoanIds.mockRejectedValue(new Error("Recovery index unavailable"));
+    const readContract = vi.fn(async ({ functionName, args, blockNumber }) => {
+      expect(blockNumber).toBe(100n);
+      if (functionName === "recoveryGracePeriod") return 3_600n;
+      if (functionName === "loan") {
+        expect(args).toEqual([9n]);
+        return {
+          borrower,
+          basketId: 0n,
+          collateralShares: 90n,
+          debtShares: 80n,
+          penaltyShares: 5n,
+          feeShares: 1n,
+          maturity: 6_000n,
+          assets: [asset],
+          principals: [75n],
+        };
+      }
+      if (functionName === "balanceOf") return 100n;
+      if (functionName === "allowance") return 50n;
+      throw new Error(`Unexpected read ${functionName}`);
+    });
+    const catalog = await loadLoanCatalog(
+      {
+        getContractEvents: vi.fn().mockRejectedValue(new Error("Range unavailable")),
+        readContract,
+        getBlock: vi.fn().mockResolvedValue({ number: 100n, timestamp: 5_000n }),
+      } as unknown as PublicClient,
+      deployment,
+      wallet,
+      9n
+    );
+    expect(mocks.loadWalletLoanIds).toHaveBeenCalledWith(wallet);
+    expect(catalog.requestedLoan).toMatchObject({ loanId: 9n, borrower, walletOwned: false });
+    expect(catalog.warnings.join(" ")).toContain(
+      "Wallet loan discovery is temporarily unavailable."
+    );
   });
 
   it("preserves canonical addresses across multi-asset borrow and extension quotes", async () => {
@@ -309,10 +401,7 @@ describe("loan lifecycle state", () => {
   });
 
   it("fails closed when an active loan read fails for a reason other than closure", async () => {
-    mocks.loadPositionCatalog.mockResolvedValue({
-      positions: [],
-      baskets: [basket],
-    } as unknown as PositionCatalog);
+    mocks.loadBasketCatalog.mockResolvedValue({ baskets: [basket], warning: null });
     const publicClient = {
       getContractEvents: vi.fn(async ({ eventName }: { eventName: string }) =>
         eventName === "LoanOriginated" ? [{ args: { loanId: 8n } }] : []

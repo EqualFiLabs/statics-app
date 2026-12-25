@@ -109,6 +109,34 @@ app.get("/loans/recoverable", async (context) => {
   });
 });
 
+app.get("/wallets/:owner/loans", async (context) => {
+  const rawOwner = context.req.param("owner");
+  const limit = readLimit(context.req.query("limit"));
+  const rawCursor = context.req.query("cursor");
+  const cursor = decodeCursor(rawCursor);
+  if (!isAddress(rawOwner) || limit === 0 || (rawCursor !== undefined && cursor === null)) {
+    return context.json({ error: "Invalid owner, limit or cursor." }, 400);
+  }
+  const rows = await db
+    .select({ id: activeLoan.id })
+    .from(activeLoan)
+    .where(
+      and(
+        eq(activeLoan.deploymentId, deploymentId),
+        eq(activeLoan.borrower, getAddress(rawOwner)),
+        cursor === null ? undefined : gt(activeLoan.id, cursor)
+      )
+    )
+    .orderBy(asc(activeLoan.id))
+    .limit(limit + 1);
+  const page = rows.slice(0, limit);
+  return context.json({
+    deploymentId,
+    items: page.map(({ id }) => ({ id: id.toString() })),
+    nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.id) : null,
+  });
+});
+
 app.get("/genesis/credits/recoverable", async (context) => {
   const asOfValue = context.req.query("asOf");
   const limit = readLimit(context.req.query("limit"));

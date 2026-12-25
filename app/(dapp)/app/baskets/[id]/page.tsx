@@ -3,10 +3,7 @@ import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
 import { BasketDetailPage } from "@/components/baskets/BasketDetailPage";
-import {
-  readBasketConversionAction,
-  readBasketPositionFocus,
-} from "@/lib/baskets/conversion-navigation";
+import { readBasketConversionAction } from "@/lib/baskets/conversion-navigation";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("pageMetadata.basket");
@@ -20,7 +17,6 @@ export default async function BasketDetailRoute({
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     action?: string | string[];
-    positionId?: string | string[];
   }>;
 }) {
   const { id } = await params;
@@ -30,7 +26,6 @@ export default async function BasketDetailRoute({
     <BasketDetailPage
       basketId={BigInt(id)}
       initialAction={readBasketConversionAction(query.action)}
-      initialPositionId={readBasketPositionFocus(query.positionId)}
     />
   );
 }

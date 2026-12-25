@@ -14,7 +14,6 @@ import {
   ProtocolActionScope,
   useProtocolSurface,
 } from "@/components/protocol/ProtocolAvailability";
-import { PositionCollateralSummary } from "@/components/positions/PositionCollateralSummary";
 import { AddressDisplay } from "@/components/protocol/AddressDisplay";
 import { deriveSurfaceState, isSurfaceReady } from "@/lib/surface-state";
 import { verifyDollarDeployment } from "@/lib/dollar/deployment";
@@ -221,16 +220,7 @@ function PositionListRuntime() {
                 chainId={deploymentState.deployment.chainId}
                 label={t("owner")}
               />
-              <PositionCollateralSummary
-                collateral={position.collateral}
-                currentBlock={catalog.data.currentBlock}
-                compact
-              />
               <dl>
-                <div>
-                  <dt>{t("basketLegs")}</dt>
-                  <dd>{position.collateral.length}</dd>
-                </div>
                 <div>
                   <dt>{t("globalStake")}</dt>
                   <dd>

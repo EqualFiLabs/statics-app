@@ -64,6 +64,11 @@ export type CanonicalPoolRecord = Readonly<{
   lockedLiquidity: bigint;
 }>;
 
+export type BorrowLiquidityPool = Pick<
+  CanonicalPoolRecord,
+  "asset" | "poolId" | "key" | "decommissioned" | "managerSynced" | "sqrtPriceX96"
+>;
+
 export type LpPositionRecord = Readonly<{
   tokenId: bigint;
   owner: Address;
@@ -144,7 +149,7 @@ export function liquidityWalletBalances(
   const constituent = basket?.constituents.find(
     (candidate) => candidate.token.address === pool.asset.address
   );
-  if (!basket || !constituent) return null;
+  if (!basket || !constituent || constituent.walletBalance === null) return null;
   const balancesByAddress = new Map<Address, bigint>([
     [basket.token.address, basket.walletBalance],
     [constituent.token.address, constituent.walletBalance],
@@ -229,7 +234,7 @@ export function borrowedLiquidityDeadline(blockTimestamp: bigint): bigint {
 
 export function borrowedLiquidityReadiness(
   basket: Pick<BasketRecord, "constituents"> | undefined,
-  pools: readonly CanonicalPoolRecord[],
+  pools: readonly BorrowLiquidityPool[],
   plan: BorrowLiquidityPlan | null
 ): string | null {
   if (!basket || pools.length !== basket.constituents.length) {
@@ -261,7 +266,7 @@ export function calculateBorrowLiquidityPlan({
 }: {
   basket: BasketRecord;
   sharesIn: bigint;
-  pools: readonly CanonicalPoolRecord[];
+  pools: readonly BorrowLiquidityPool[];
   weights?: Readonly<Record<string, number>>;
   utilizationPercent?: number;
   deadline: bigint;
@@ -452,6 +457,94 @@ export function basketLiquiditySnapshot(basket: BasketRecord): BasketSnapshot {
       vaultBalance: item.vaultBalance,
     })),
   };
+}
+
+export async function loadBorrowLiquidityPools(
+  publicClient: PublicClient,
+  deployment: DollarDeployment,
+  basket: BasketRecord,
+  blockNumber: bigint
+): Promise<readonly BorrowLiquidityPool[]> {
+  await verifyDollarDeployment(publicClient, deployment);
+  const liquidity = await verifyLiquidityDeployment(publicClient, deployment);
+  const address = deployment.contracts.diamond;
+  const [[poolManager, , liquidityInstalled], [manager, managerInstalled]] = await Promise.all([
+    publicClient.readContract({
+      address,
+      abi: staticsAbi,
+      functionName: "liquidityIntegration",
+      blockNumber,
+    }),
+    publicClient.readContract({
+      address,
+      abi: staticsAbi,
+      functionName: "liquidityManager",
+      blockNumber,
+    }),
+  ]);
+  if (
+    !liquidityInstalled ||
+    !managerInstalled ||
+    getAddress(poolManager) !== getAddress(liquidity.contracts.poolManager) ||
+    getAddress(manager) !== getAddress(liquidity.contracts.liquidityManager)
+  ) {
+    throw new Error("The Diamond liquidity integration does not match the verified deployment.");
+  }
+
+  return Promise.all(
+    basket.constituents.map(async ({ token: asset }) => {
+      const configured = await publicClient.readContract({
+        address,
+        abi: staticsAbi,
+        functionName: "canonicalPool",
+        args: [basket.basketId, asset.address],
+        blockNumber,
+      });
+      const key: V4PoolKey = {
+        currency0: getAddress(configured.currency0),
+        currency1: getAddress(configured.currency1),
+        fee: configured.lpFee,
+        tickSpacing: configured.tickSpacing,
+        hooks: getAddress(configured.hook),
+      };
+      const poolId = v4PoolId(key);
+      if (
+        key.hooks === zeroAddress ||
+        poolId !== configured.poolId ||
+        getAddress(configured.basketToken) !== basket.token.address ||
+        getAddress(configured.asset) !== asset.address ||
+        ![key.currency0, key.currency1].includes(basket.token.address) ||
+        ![key.currency0, key.currency1].includes(asset.address)
+      ) {
+        throw new Error("The canonical pool does not match the reviewed basket and constituent.");
+      }
+      const [managerSynced, decommissioned, [sqrtPriceX96]] = await Promise.all([
+        publicClient.readContract({
+          address,
+          abi: staticsAbi,
+          functionName: "isProtocolPool",
+          args: [poolId],
+          blockNumber,
+        }),
+        publicClient.readContract({
+          address,
+          abi: staticsAbi,
+          functionName: "basketLiquidityUnwound",
+          args: [basket.basketId, asset.address],
+          blockNumber,
+        }),
+        publicClient.readContract({
+          address: liquidity.contracts.stateView,
+          abi: v4StateViewReadAbi,
+          functionName: "getSlot0",
+          args: [poolId],
+          blockNumber,
+        }),
+      ]);
+      if (sqrtPriceX96 === 0n) throw new Error("The canonical pool is not initialized.");
+      return { asset, poolId, key, managerSynced, decommissioned, sqrtPriceX96 };
+    })
+  );
 }
 
 async function loadPool(

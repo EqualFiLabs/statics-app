@@ -1,9 +1,7 @@
 import { ponder } from "ponder:registry";
 import { eq } from "ponder";
-import {
-  genesisActivationRegistryAbi,
-  staticsAbi as legacyStaticsAbi,
-} from "@statics-protocol/sdk";
+import { genesisActivationRegistryAbi } from "@statics-protocol/sdk";
+import { staticsWalletCreditAbi } from "@statics-protocol/sdk/basket-wallet";
 import { staticsGenesisCreditAbi } from "@statics-protocol/sdk/genesis-credit";
 import {
   staticsAbi as phaseOneStaticsAbi,
@@ -26,6 +24,8 @@ import { dexIndexer, type DexEvent } from "./dex-indexer";
 import {
   activeGenesisCredit,
   activeLoan,
+  activatedBasket,
+  basketConversionMarket,
   genesisNft,
   genesisRewardClaim,
   harvestedFee,
@@ -74,6 +74,37 @@ function sourceHandler(enabled: boolean): typeof ponder.on {
 }
 
 const onStatics = sourceHandler(Boolean(configuredAddress("PONDER_STATICS_DIAMOND_ADDRESS")));
+onStatics("Statics:BasketLaunched", async ({ event, context }) => {
+  const { basketId, token, creator } = event.args;
+  await context.db.insert(activatedBasket).values({
+    key: entityKey(basketId),
+    deploymentId,
+    basketId,
+    token,
+    creator,
+    block: event.block.number,
+  });
+});
+
+onStatics("Statics:BasketConversionMarketCreated", async ({ event, context }) => {
+  const { poolId, basketId, quote } = event.args;
+  await context.db.insert(basketConversionMarket).values({
+    key: `${deploymentId}:${poolId.toLowerCase()}`,
+    deploymentId,
+    poolId,
+    basketId,
+    quote,
+    createdAtBlock: event.block.number,
+  });
+});
+
+onStatics("Statics:BasketConversionMarketDecommissioned", async ({ event, context }) => {
+  const key = `${deploymentId}:${event.args.poolId.toLowerCase()}`;
+  await context.db
+    .update(basketConversionMarket, { key })
+    .set({ retiredAtBlock: event.block.number });
+});
+
 const onPositionManager = sourceHandler(
   Boolean(configuredAddress("PONDER_POSITION_MANAGER_ADDRESS"))
 );
@@ -125,7 +156,7 @@ onStatics("Statics:LoanOriginated", async ({ event, context }) => {
   const maturity = BigInt(event.args.maturity);
   const recoveryGracePeriod = await context.client.readContract({
     address: event.log.address,
-    abi: legacyStaticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "recoveryGracePeriod",
     blockNumber: event.block.number,
   });
@@ -133,7 +164,7 @@ onStatics("Statics:LoanOriginated", async ({ event, context }) => {
     key: entityKey(event.args.loanId),
     deploymentId,
     id: event.args.loanId,
-    positionId: event.args.positionId,
+    borrower: event.args.borrower,
     basketId: event.args.basketId,
     maturity,
     recoverableAt: maturity + recoveryGracePeriod,
@@ -145,7 +176,7 @@ onStatics("Statics:LoanExtended", async ({ event, context }) => {
   const maturity = BigInt(event.args.maturity);
   const recoveryGracePeriod = await context.client.readContract({
     address: event.log.address,
-    abi: legacyStaticsAbi,
+    abi: staticsWalletCreditAbi,
     functionName: "recoveryGracePeriod",
     blockNumber: event.block.number,
   });

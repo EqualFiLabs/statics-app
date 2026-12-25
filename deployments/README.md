@@ -100,3 +100,27 @@ rebuild; the existing manifest checks still apply. See
 [Runtime deployment manifests](../docs/runtime-deployment-manifests.md) for staging, generation,
 atomic publication, failure behavior and rollback. Private deployment configuration is never
 part of the public bundle.
+
+## Phase 2 conversion
+
+Add a market to the Phase 2 catalog after governance finalizes its verified
+unseeded basket, registers the USDG market, approves the zap for that basket and
+checks a buy and sell. The catalog binds the protocol commit, deployment block,
+contract addresses and runtime hashes. Each market specifies the basket ID,
+conversion PoolId and a reviewed route source for each direction. Supply explicit
+`routes.buy` or `routes.sell`, or put the reviewed onchain preset's `routesHash`
+in `presetHashes.buy` or `presetHashes.sell`. Use `pools` for direct reviewed v4
+pools when a direction has neither field. Lists follow the immutable onchain
+constituent order. Use `null` in `pools` for the USDG constituent itself, or an
+explicit zero-hop route in `routes`.
+
+For a committed preset, the app displays the priced paths and checks the preset
+hash again before asking the wallet to approve or trade. A cleared or changed
+preset requires a newly reviewed catalog entry if its hash no longer matches.
+The conversion calldata commits to the preset so execution also rejects a change
+after approval.
+
+For local fork testing, provide the same manifest shape in
+`NEXT_PUBLIC_STATICS_LOCAL_PHASE_TWO_MANIFEST` with the app set to development
+and the network set to Anvil. The browser checks the deployed configuration and
+selector routes before quoting or submitting transactions.

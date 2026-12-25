@@ -66,9 +66,6 @@ function plural(count: number | bigint, one: string, many = `${one}s`): string {
  */
 export function describePositionNft(position: PositionRecord, diamond: Address): WalletNft {
   const carries: string[] = [];
-  if (position.collateral.length > 0) {
-    carries.push(plural(position.collateral.length, "deposited basket"));
-  }
   if (position.stakedBalance > 0n) carries.push("staked Statics");
   const claimable = position.rewards.filter((reward) => reward.pending > 0n).length;
   if (claimable > 0) carries.push(`${plural(claimable, "unclaimed reward")}`);

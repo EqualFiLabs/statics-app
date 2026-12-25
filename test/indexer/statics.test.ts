@@ -8,6 +8,7 @@ import {
   loadWalletLaunchGenesisItems,
   loadWalletLaunchGenesisIds,
   loadWalletGenesis,
+  loadWalletLoanIds,
   loadWalletV4PositionIds,
 } from "@/lib/indexer/statics";
 
@@ -36,6 +37,22 @@ describe("Statics indexer client", () => {
       2n,
     ]);
     expect(String(fetch.mock.calls[0]?.[0])).toContain("asOf=100");
+    expect(String(fetch.mock.calls[1]?.[0])).toContain("cursor=next");
+  });
+
+  it("discovers wallet loans using the paginated loan-ID route", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [{ id: "17" }], nextCursor: "next" }))
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [{ id: "18" }], nextCursor: null }))
+      );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(loadWalletLoanIds(wallet, "https://indexer.example")).resolves.toEqual([17n, 18n]);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain(`/wallets/${wallet}/loans?limit=100`);
     expect(String(fetch.mock.calls[1]?.[0])).toContain("cursor=next");
   });
 

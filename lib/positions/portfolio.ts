@@ -1,25 +1,18 @@
-import type { Address, PublicClient } from "viem";
+import type { Address, Hex, PublicClient } from "viem";
 
-import { POSITION_PORTFOLIO_MAX_PAGE_SIZE, staticsAbi } from "@statics-protocol/sdk";
+import { POSITION_PORTFOLIO_MAX_PAGE_SIZE } from "@statics-protocol/sdk";
+import { staticsPositionPortfolioAbi } from "@statics-protocol/sdk/basket-wallet";
+import { staticsRangeGaugeAbi } from "@statics-protocol/sdk/phase-one";
 
 export type PositionPortfolio = Readonly<{
-  basketIds: readonly bigint[];
-  loanIds: readonly bigint[];
   liquidityPositionIds: readonly bigint[];
   globalRewardAssets: readonly Address[];
   riskSeriesIds: readonly bigint[];
 }>;
 
-type PortfolioPageFunction =
-  | "basketIdsOfPosition"
-  | "loanIdsOfPosition"
-  | "liquidityPositionIdsOfPosition"
-  | "riskSeriesIdsOfPosition";
-
-async function loadUintPages(
+async function loadRiskSeriesIds(
   publicClient: PublicClient,
   diamond: Address,
-  functionName: PortfolioPageFunction,
   positionId: bigint,
   expectedCount: bigint,
   blockNumber: bigint
@@ -32,8 +25,8 @@ async function loadUintPages(
   while (cursor < expectedCount) {
     const [page, nextCursor] = await publicClient.readContract({
       address: diamond,
-      abi: staticsAbi,
-      functionName,
+      abi: staticsPositionPortfolioAbi,
+      functionName: "riskSeriesIdsOfPosition",
       args: [positionId, cursor, POSITION_PORTFOLIO_MAX_PAGE_SIZE],
       blockNumber,
     });
@@ -66,7 +59,7 @@ async function loadAddressPages(
   while (cursor < expectedCount) {
     const [page, nextCursor] = await publicClient.readContract({
       address: diamond,
-      abi: staticsAbi,
+      abi: staticsPositionPortfolioAbi,
       functionName: "globalRewardAssetsOfPosition",
       args: [positionId, cursor, POSITION_PORTFOLIO_MAX_PAGE_SIZE],
       blockNumber,
@@ -101,58 +94,58 @@ export async function loadPositionPortfolio(
   publicClient: PublicClient,
   diamond: Address,
   positionId: bigint,
-  blockNumber: bigint
+  blockNumber: bigint,
+  includeLiquidity = false
 ): Promise<PositionPortfolio> {
   const counts = await publicClient.readContract({
     address: diamond,
-    abi: staticsAbi,
+    abi: staticsPositionPortfolioAbi,
     functionName: "positionPortfolioCounts",
     args: [positionId],
     blockNumber,
   });
 
-  const [basketIds, loanIds, liquidityPositionIds, globalRewardAssets, riskSeriesIds] =
-    await Promise.all([
-      loadUintPages(
-        publicClient,
-        diamond,
-        "basketIdsOfPosition",
-        positionId,
-        counts.basketCount,
-        blockNumber
-      ),
-      loadUintPages(
-        publicClient,
-        diamond,
-        "loanIdsOfPosition",
-        positionId,
-        counts.loanCount,
-        blockNumber
-      ),
-      loadUintPages(
-        publicClient,
-        diamond,
-        "liquidityPositionIdsOfPosition",
-        positionId,
-        counts.liquidityPositionCount,
-        blockNumber
-      ),
-      loadAddressPages(
-        publicClient,
-        diamond,
-        positionId,
-        counts.globalRewardAssetCount,
-        blockNumber
-      ),
-      loadUintPages(
-        publicClient,
-        diamond,
-        "riskSeriesIdsOfPosition",
-        positionId,
-        counts.riskSeriesCount,
-        blockNumber
-      ),
-    ]);
+  const [liquidityPositionIds, globalRewardAssets, riskSeriesIds] = await Promise.all([
+    includeLiquidity ? loadGaugeTokenIds(publicClient, diamond, positionId, blockNumber) : [],
+    loadAddressPages(publicClient, diamond, positionId, counts.globalRewardAssetCount, blockNumber),
+    loadRiskSeriesIds(publicClient, diamond, positionId, counts.riskSeriesCount, blockNumber),
+  ]);
 
-  return { basketIds, loanIds, liquidityPositionIds, globalRewardAssets, riskSeriesIds };
+  return { liquidityPositionIds, globalRewardAssets, riskSeriesIds };
+}
+
+async function loadGaugeTokenIds(
+  publicClient: PublicClient,
+  diamond: Address,
+  positionId: bigint,
+  blockNumber: bigint
+) {
+  const pools = new Set<Hex>();
+  let cursor = 0n;
+  for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
+    const [page, nextCursor] = await publicClient.readContract({
+      address: diamond,
+      abi: staticsRangeGaugeAbi,
+      functionName: "positionGaugePools",
+      args: [positionId, cursor, POSITION_PORTFOLIO_MAX_PAGE_SIZE],
+      blockNumber,
+    });
+    for (const pool of page) pools.add(pool);
+    if (page.length < Number(POSITION_PORTFOLIO_MAX_PAGE_SIZE)) break;
+    if (nextCursor <= cursor) throw new Error("Invalid position gauge page");
+    if (pageNumber === 99) throw new Error("Position gauge discovery exceeded its page limit.");
+    cursor = nextCursor;
+  }
+  const legs = await Promise.all(
+    [...pools].map((poolId) =>
+      publicClient.readContract({
+        address: diamond,
+        abi: staticsRangeGaugeAbi,
+        functionName: "lpLeg",
+        args: [positionId, poolId],
+        blockNumber,
+      })
+    )
+  );
+  return legs.map((leg) => leg.posmTokenId).filter((tokenId) => tokenId !== 0n);
 }

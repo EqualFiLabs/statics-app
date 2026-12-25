@@ -297,8 +297,10 @@ describe("confirmed transaction reconciliation", () => {
     );
     expect(
       queryMatchesProtocolReconciliation(["position-catalog", "release", wallet], detail)
+    ).toBe(false);
+    expect(
+      queryMatchesProtocolReconciliation(["basket-rewards", "release", 46_630, wallet], detail)
     ).toBe(true);
-    expect(queryMatchesProtocolReconciliation(["reward-preview", wallet], detail)).toBe(false);
     expect(
       queryMatchesProtocolReconciliation(
         ["canonical-swap-pool", "1", "0x0000000000000000000000000000000000000002"],

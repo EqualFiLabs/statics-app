@@ -22,7 +22,6 @@ function position(overrides: Partial<PositionRecord> = {}): PositionRecord {
     activeLegCount: 0n,
     unresolvedObligationCount: 0n,
     closable: true,
-    collateral: [],
     stakedBalance: 0n,
     linkedGenesisId: 0n,
     claimAssetCount: 0n,
@@ -52,22 +51,13 @@ describe("position NFT description", () => {
     const nft = describePositionNft(
       position({
         activeLegCount: 3n,
-        collateral: [{}, {}] as unknown as PositionRecord["collateral"],
         stakedBalance: 500n,
         rewards: [{ pending: 5n }] as unknown as PositionRecord["rewards"],
       }),
       diamond
     );
 
-    expect(nft.carries).toEqual(["2 deposited baskets", "staked Statics", "1 unclaimed reward"]);
-  });
-
-  it("singularises so one basket does not read as a list", () => {
-    const nft = describePositionNft(
-      position({ collateral: [{}] as unknown as PositionRecord["collateral"] }),
-      diamond
-    );
-    expect(nft.carries).toEqual(["1 deposited basket"]);
+    expect(nft.carries).toEqual(["staked Statics", "1 unclaimed reward"]);
   });
 
   it("carries nothing when the position is empty, which is the safe case", () => {

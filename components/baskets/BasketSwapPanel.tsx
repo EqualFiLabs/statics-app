@@ -139,6 +139,7 @@ export function BasketSwapPanel({
       deploymentState.status === "configured" &&
       Boolean(deploymentState.deployment.liquidity?.contracts.quoter) &&
       Boolean(pool.data) &&
+      !constituent.impaired &&
       !pool.data?.decommissioned &&
       amount > 0n,
     queryFn: async () => {
@@ -199,6 +200,7 @@ export function BasketSwapPanel({
       Boolean(wallet) &&
       deploymentState.status === "configured" &&
       Boolean(deploymentState.deployment.liquidity) &&
+      !constituent.impaired &&
       amount > 0n,
     queryFn: async () => {
       if (
@@ -223,6 +225,8 @@ export function BasketSwapPanel({
       !wallet ||
       !publicClient ||
       !walletClient.data ||
+      constituent.impaired ||
+      inputBalance === null ||
       !currentQuote ||
       minimumOut === null ||
       minimumOut === 0n ||
@@ -406,7 +410,7 @@ export function BasketSwapPanel({
     }
   };
 
-  const poolAvailable = Boolean(pool.data) && !pool.data?.decommissioned;
+  const poolAvailable = Boolean(pool.data) && !constituent.impaired && !pool.data?.decommissioned;
   const readError = pool.error ?? quote.error;
   let label = t("reviewSwap");
   let action: (() => void) | null = () => void submit();
@@ -430,7 +434,7 @@ export function BasketSwapPanel({
     label = t("enableSwaps", { symbol: inputToken.symbol });
   } else if (quote.isFetching) {
     label = t("readingQuote");
-  } else if (amount > inputBalance) {
+  } else if (inputBalance === null || amount > inputBalance) {
     label = t("insufficient", { symbol: inputToken.symbol });
   }
 
@@ -493,17 +497,17 @@ export function BasketSwapPanel({
         />
         <small>
           {t("balance", {
-            amount: display(inputBalance, inputToken.decimals),
+            amount: inputBalance === null ? "—" : display(inputBalance, inputToken.decimals),
             symbol: inputToken.symbol,
           })}
         </small>
         <AmountPercentageSlider
           amount={amount}
-          maximum={inputBalance}
-          disabled={pending || inputBalance <= 0n}
+          maximum={inputBalance ?? 0n}
+          disabled={pending || !inputBalance}
           label={t("amountShortcuts")}
           onSelect={(percent) =>
-            setAmountInput(display(applyPercent(inputBalance, percent), inputToken.decimals))
+            setAmountInput(display(applyPercent(inputBalance ?? 0n, percent), inputToken.decimals))
           }
         />
       </label>
@@ -552,6 +556,7 @@ export function BasketSwapPanel({
               !currentQuote ||
               minimumOut === null ||
               minimumOut === 0n ||
+              inputBalance === null ||
               amount > inputBalance))
         }
       >

@@ -1,6 +1,7 @@
 import {
   BaseError,
   ContractFunctionRevertedError,
+  RawContractError,
   decodeErrorResult,
   decodeFunctionResult,
   getAddress,
@@ -18,10 +19,15 @@ import {
   type FeeTier,
 } from "@statics-protocol/sdk";
 
+import { staticsBasketWalletTokenAbi } from "@statics-protocol/sdk/basket-wallet";
+import { staticsBasketConversionErrorAbi } from "@statics-protocol/sdk/basket-conversion";
+
 import type { DollarDeployment } from "@/lib/dollar/deployment";
 import { describeTransportFailure } from "@/lib/protocol/errors";
 
 const BPS = 10_000n;
+import { phaseTwoExitAbi } from "@/lib/baskets/phase-two";
+
 export const DEFAULT_BASKET_SLIPPAGE_BPS = 50;
 export const MAX_BASKET_SLIPPAGE_BPS = 500;
 
@@ -35,10 +41,11 @@ export type TokenMetadata = Readonly<{
 
 export type BasketConstituent = Readonly<{
   token: TokenMetadata;
+  impaired: boolean;
   bundleAmount: bigint;
   vaultBalance: bigint;
-  walletBalance: bigint;
-  allowance: bigint;
+  walletBalance: bigint | null;
+  allowance: bigint | null;
 }>;
 
 export type BasketRecord = Readonly<{
@@ -50,6 +57,7 @@ export type BasketRecord = Readonly<{
   status: number;
   totalSupply: bigint;
   walletBalance: bigint;
+  spendableBalance: bigint;
   constituents: readonly BasketConstituent[];
   mintFeeTiers: readonly FeeTier[];
   redemptionFeeTiers: readonly FeeTier[];
@@ -120,7 +128,7 @@ async function loadBasket(
     blockNumber,
   })) as BasketConfiguration;
   const token = getAddress(configured.token);
-  const [tokenMetadata, totalSupply, walletBalance] = await Promise.all([
+  const [tokenMetadata, totalSupply, walletBalance, spendableBalance] = await Promise.all([
     loadTokenMetadata(publicClient, token, undefined, blockNumber),
     publicClient.readContract({
       address: token,
@@ -137,10 +145,26 @@ async function loadBasket(
           blockNumber,
         })
       : 0n,
+    wallet
+      ? publicClient.readContract({
+          address: token,
+          abi: staticsBasketWalletTokenAbi,
+          functionName: "spendableBalanceOf",
+          args: [wallet],
+          blockNumber,
+        })
+      : 0n,
   ]);
   const constituents = await Promise.all(
     configured.assets.map(async (asset, index): Promise<BasketConstituent> => {
       const address = getAddress(asset);
+      const impaired = await publicClient.readContract({
+        address: deployment.contracts.diamond,
+        abi: phaseTwoExitAbi,
+        functionName: "isBasketAssetImpaired",
+        args: [basketId, address],
+        blockNumber,
+      });
       const [metadata, vaultBalance, constituentBalance, allowance] = await Promise.all([
         loadTokenMetadata(publicClient, address, undefined, blockNumber),
         publicClient.readContract({
@@ -150,7 +174,7 @@ async function loadBasket(
           args: [basketId, address],
           blockNumber,
         }),
-        wallet
+        wallet && !impaired
           ? publicClient.readContract({
               address,
               abi: basketTokenAbi,
@@ -158,8 +182,8 @@ async function loadBasket(
               args: [wallet],
               blockNumber,
             })
-          : 0n,
-        wallet
+          : null,
+        wallet && !impaired
           ? publicClient.readContract({
               address,
               abi: basketTokenAbi,
@@ -167,10 +191,11 @@ async function loadBasket(
               args: [wallet, deployment.contracts.diamond],
               blockNumber,
             })
-          : 0n,
+          : null,
       ]);
       return {
         token: metadata,
+        impaired,
         bundleAmount: configured.bundleAmounts[index] ?? 0n,
         vaultBalance,
         walletBalance: constituentBalance,
@@ -187,6 +212,7 @@ async function loadBasket(
     status: Number(configured.status),
     totalSupply,
     walletBalance,
+    spendableBalance,
     constituents,
     mintFeeTiers: configured.mintFeeTiers,
     redemptionFeeTiers: configured.redemptionFeeTiers,
@@ -262,8 +288,10 @@ export function deriveBasketActionAvailability(input: {
   quoteState: BasketQuoteState;
   slippageBps: number | null;
   walletBalance: bigint;
+  spendableBalance: bigint;
   constituents: readonly Pick<BasketConstituent, "walletBalance" | "allowance">[];
   quoteAmounts: readonly bigint[] | null;
+  impairedLegs?: readonly boolean[];
 }): BasketActionAvailability {
   if (input.amount <= 0n) {
     return { kind: "needs-input", label: "Enter basket amount", reason: null, executable: false };
@@ -284,11 +312,11 @@ export function deriveBasketActionAvailability(input: {
       executable: false,
     };
   }
-  if (input.mode === "redeem" && input.amount > input.walletBalance) {
+  if (input.mode === "redeem" && input.amount > input.spendableBalance) {
     return {
       kind: "blocked",
       label: "Redeem unavailable",
-      reason: "The selected source does not have enough unlocked BasketToken.",
+      reason: "The wallet does not have enough spendable BasketToken shares.",
       executable: false,
     };
   }
@@ -308,7 +336,11 @@ export function deriveBasketActionAvailability(input: {
       executable: false,
     };
   }
-  if (input.quoteAmounts.some((amount) => amount <= 0n)) {
+  if (
+    input.quoteAmounts.some((amount, index) =>
+      input.impairedLegs?.[index] ? amount !== 0n : amount <= 0n
+    )
+  ) {
     return {
       kind: "blocked",
       label: `${input.mode === "mint" ? "Mint" : "Redeem"} unavailable`,
@@ -320,7 +352,11 @@ export function deriveBasketActionAvailability(input: {
     for (let index = 0; index < input.constituents.length; index += 1) {
       const maximum = maximumWithSlippage(input.quoteAmounts[index] ?? 0n, input.slippageBps);
       const constituent = input.constituents[index];
-      if (!constituent || constituent.walletBalance < maximum) {
+      if (
+        !constituent ||
+        constituent.walletBalance === null ||
+        constituent.walletBalance < maximum
+      ) {
         return {
           kind: "blocked",
           label: "Mint unavailable",
@@ -328,7 +364,7 @@ export function deriveBasketActionAvailability(input: {
           executable: false,
         };
       }
-      if (constituent.allowance < maximum) {
+      if (constituent.allowance === null || constituent.allowance < maximum) {
         return {
           kind: "approve",
           label: "Mint basket",
@@ -350,6 +386,10 @@ export function deriveBasketActionAvailability(input: {
 const basketErrorMessages: Readonly<Record<string, string>> = {
   BasketNotFound: "This basket no longer exists.",
   InvalidShares: "Enter a valid BasketToken amount.",
+  InvalidConversionPreset: "The conversion preset changed. Request a new quote.",
+  InvalidPackedAmounts:
+    "The basket requires a valid amount for each constituent. Review a new quote.",
+  InsufficientSpendableBalance: "This wallet no longer has enough spendable BasketToken shares.",
   MaximumInputExceeded: "An underlying input moved above your selected slippage limit.",
   MinimumOutputNotMet: "An underlying output moved below your selected slippage limit.",
   ActionPaused: "This basket operation is currently paused.",
@@ -361,21 +401,32 @@ const basketErrorMessages: Readonly<Record<string, string>> = {
 function findHexData(error: unknown): Hex | null {
   if (!(error instanceof BaseError)) return null;
   const revert = error.walk(
-    (candidate) => candidate instanceof ContractFunctionRevertedError
-  ) as ContractFunctionRevertedError | null;
-  return revert?.raw ?? null;
+    (candidate) =>
+      candidate instanceof ContractFunctionRevertedError || candidate instanceof RawContractError
+  );
+  if (revert instanceof ContractFunctionRevertedError) return revert.raw ?? null;
+  if (revert instanceof RawContractError) {
+    return (typeof revert.data === "string" ? revert.data : revert.data?.data) ?? null;
+  }
+  return null;
 }
 
 export function describeBasketError(error: unknown): string {
   const data = findHexData(error);
   if (data) {
-    try {
-      const decoded = decodeErrorResult({ abi: staticsBasketErrorAbi, data });
-      const message =
-        basketErrorMessages[decoded.errorName] ?? "The protocol rejected this action.";
-      return `${message} (${decoded.errorName})`;
-    } catch {
-      // Preserve the technical fallback for errors outside the basket ABI.
+    for (const abi of [
+      staticsBasketErrorAbi,
+      staticsBasketWalletTokenAbi,
+      staticsBasketConversionErrorAbi,
+    ]) {
+      try {
+        const decoded = decodeErrorResult({ abi, data });
+        const message =
+          basketErrorMessages[decoded.errorName] ?? "The protocol rejected this action.";
+        return `${message} (${decoded.errorName})`;
+      } catch {
+        // Try the next protocol error ABI.
+      }
     }
   }
   const message = error instanceof Error ? error.message : "The wallet request failed.";
@@ -387,46 +438,21 @@ export function describeBasketError(error: unknown): string {
   return message;
 }
 
-/**
- * Validates a basket conversion that writes through position collateral.
- *
- * The collateral variants return different shapes from a plain mint:
- * `mintBasketCollateral` returns the constituent amounts pulled in, and
- * `createAndMintBasketCollateral` returns the new position id alongside them.
- * Every return shape is checked so a position-owned conversion is held to the
- * same bar as a conversion that uses the wallet.
- */
-export function validateBasketCollateralSimulation(
-  functionName: "mintBasketCollateral" | "createAndMintBasketCollateral" | "redeemBasketCollateral",
-  result: Hex | undefined,
-  expectedLegs: number
-): readonly bigint[] {
-  if (!result) throw new Error(`The ${functionName} simulation returned no result.`);
-  const decoded = decodeFunctionResult({ abi: staticsAbi, functionName, data: result });
-  const amounts =
-    functionName === "createAndMintBasketCollateral"
-      ? (decoded as readonly [bigint, readonly bigint[]])[1]
-      : (decoded as readonly bigint[]);
-  if (functionName === "createAndMintBasketCollateral") {
-    const positionId = (decoded as readonly [bigint, readonly bigint[]])[0];
-    if (positionId === 0n) {
-      throw new Error("The createAndMintBasketCollateral simulation returned an invalid position.");
-    }
-  }
-  if (amounts.length !== expectedLegs || amounts.some((amount) => amount <= 0n)) {
-    throw new Error(`The ${functionName} simulation returned invalid underlying amounts.`);
-  }
-  return amounts;
-}
-
 export function validateBasketSimulation(
-  functionName: "mint" | "redeem",
+  functionName: "mint" | "redeem" | "redeemImpaired",
   result: Hex | undefined,
-  expectedLegs: number
+  expectedLegs: number,
+  impairedLegs?: readonly boolean[]
 ): readonly bigint[] {
   if (!result) throw new Error(`The basket ${functionName} simulation returned no result.`);
-  const amounts = decodeFunctionResult({ abi: staticsAbi, functionName, data: result });
-  if (amounts.length !== expectedLegs || amounts.some((amount) => amount <= 0n)) {
+  const amounts =
+    functionName === "redeemImpaired"
+      ? decodeFunctionResult({ abi: phaseTwoExitAbi, functionName, data: result })
+      : decodeFunctionResult({ abi: staticsAbi, functionName, data: result });
+  if (
+    amounts.length !== expectedLegs ||
+    amounts.some((amount, index) => (impairedLegs?.[index] ? amount !== 0n : amount <= 0n))
+  ) {
     throw new Error(`The basket ${functionName} simulation returned invalid underlying amounts.`);
   }
   return amounts;
