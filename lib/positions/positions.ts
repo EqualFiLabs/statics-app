@@ -19,6 +19,7 @@ import {
   staticsRewardsErrorAbi,
   staticsTokenErrorAbi,
 } from "@statics-protocol/sdk";
+import { staticsBasketHolderRewardsAbi } from "@statics-protocol/sdk/basket-wallet";
 
 import {
   loadBasketCatalog,
@@ -372,6 +373,8 @@ const positionErrorMessages: Readonly<Record<string, string>> = {
   ERC721NonexistentToken: "This PositionNFT no longer exists.",
   InsufficientStake: "The position does not contain that much staked balance.",
   RewardAssetAlreadyOptedIn: "This reward asset is already selected.",
+  InvalidBasketHolderRewardAssetMask:
+    "The selected reward assets are invalid. Refresh and review the claim again.",
   RewardAssetNotOptedIn: "This reward asset is not selected.",
   RewardAssetLimitExceeded: "This position already selected the maximum 64 reward assets.",
   ERC20InsufficientBalance: "The wallet does not have enough of the required token.",
@@ -394,6 +397,7 @@ export function describePositionError(error: unknown): string {
     for (const abi of [
       staticsPositionErrorAbi,
       staticsRewardsErrorAbi,
+      staticsBasketHolderRewardsAbi,
       staticsTokenErrorAbi,
       staticsBasketErrorAbi,
     ]) {

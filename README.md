@@ -473,7 +473,9 @@ Use a separate recoverable indexer database for this rehearsal, as described in
 - `vendor/statics-sdk/provenance.json` records the public protocol commit and checksums for the
   vendored SDK artifacts.
 - `npm run sdk:sync` rebuilds those artifacts from the checkout named by
-  `STATICS_PROTOCOL_REPOSITORY`.
+  `STATICS_PROTOCOL_REPOSITORY`. Set `STATICS_CONVERSION_SDK_REPOSITORY` and
+  `STATICS_WALLET_SDK_REPOSITORY` to the same reviewed SDK checkout for the basket
+  overlays. Their source and artifact hashes are recorded alongside the existing SDK pins.
 - Staking previews use the additive reward-selection timing view when supported. See
   [`docs/staking-timing.md`](docs/staking-timing.md) for compatibility and SDK overlay setup.
 

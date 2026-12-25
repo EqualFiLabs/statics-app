@@ -7,16 +7,18 @@ import { decodeFunctionResult, formatUnits, getAddress, parseEventLogs } from "v
 import { usePublicClient, useWalletClient } from "wagmi";
 
 import {
-  buildClaimBasketHolderRewardCall,
+  buildBasketHolderRewardMask,
+  buildClaimBasketHolderRewardsCall,
   buildSetBasketHolderThirdPartyClaimsAllowedCall,
   staticsBasketHolderRewardsAbi,
 } from "@statics-protocol/sdk/basket-wallet";
 
 import {
   loadBasketRewardSummary,
-  type BasketRewardAmount,
+  type BasketRewardLeg,
   type BasketRewardEntry,
 } from "@/lib/baskets/rewards";
+import { phaseTwoExitAbi } from "@/lib/baskets/phase-two";
 import { SurfaceEmptyState } from "@/components/common/EmptyState";
 import { useProtocolSurface } from "@/components/protocol/ProtocolAvailability";
 import { useAppLocale } from "@/i18n/client";
@@ -56,42 +58,92 @@ export function BasketWalletRewards() {
       return loadBasketRewardSummary(publicClient, deployment, wallet);
     },
   });
-  const claimBasketRewards = async (entry: BasketRewardEntry, reward: BasketRewardAmount) => {
-    if (!wallet || !publicClient || !walletClient.data || !walletState.isTargetChain) return;
-    const asset = reward.token.address;
-    const key = `${entry.basketId}:${asset}`;
+  const claimBasketRewards = async (
+    entry: BasketRewardEntry,
+    rewards: readonly BasketRewardLeg[]
+  ) => {
+    if (
+      !wallet ||
+      !publicClient ||
+      !walletClient.data ||
+      !walletState.isTargetChain ||
+      claimingBasketKey !== null
+    )
+      return;
+    const key = `${entry.basketId}:${rewards.length === 1 ? rewards[0].token.address : "all"}`;
     const diamond = deployment.contracts.diamond;
     setClaimingBasketKey(key);
     setActionError(null);
     try {
-      const expected = await publicClient.readContract({
-        address: diamond,
-        abi: staticsBasketHolderRewardsAbi,
-        functionName: "basketHolderEarned",
-        args: [entry.basketId, wallet, asset],
-      });
-      if (expected === 0n) throw new Error("There is currently nothing to claim for this asset.");
+      const positions = rewards.map(({ position }) => position);
+      const mask = buildBasketHolderRewardMask(positions, entry.amounts.length - 1);
+      const blockNumber = await publicClient.getBlockNumber();
+      if (rewards.length > 1) {
+        const impairments = await Promise.all(
+          rewards
+            .filter(({ position }) => position !== 0)
+            .map(({ token }) =>
+              publicClient.readContract({
+                address: diamond,
+                abi: phaseTwoExitAbi,
+                functionName: "isBasketAssetImpaired",
+                args: [entry.basketId, token.address],
+                blockNumber,
+              })
+            )
+        );
+        if (impairments.some(Boolean)) {
+          await basketRewards.refetch();
+          throw new Error(t("basketRewardSelectionChanged"));
+        }
+      }
+      const expected = await Promise.all(
+        rewards.map(async ({ token }) => {
+          const amount = await publicClient.readContract({
+            address: diamond,
+            abi: staticsBasketHolderRewardsAbi,
+            functionName: "basketHolderEarned",
+            args: [entry.basketId, wallet, token.address],
+            blockNumber,
+          });
+          if (amount === 0n)
+            throw new Error("There is currently nothing to claim for a selected asset.");
+          return amount;
+        })
+      );
+      const expectedByPosition = new Map(
+        positions.map((position, index) => [position, expected[index]])
+      );
+      const amounts = rewards.map(({ token }, index) =>
+        token.metadataAvailable
+          ? `${displayAmount(expected[index], token.decimals)} ${token.symbol}`
+          : t("basketRewardBaseUnits", { amount: expected[index].toString(), symbol: token.symbol })
+      );
       await executeProtocolTransaction({
         publicClient,
         wallet,
         chainId: deployment.chainId,
         kind: "claim-basket-rewards",
         label: `Claim ${entry.basketSymbol} rewards`,
-        amount: `${displayAmount(expected, reward.token.decimals)} ${reward.token.symbol}`,
+        amount: amounts.join(", "),
         to: diamond,
-        data: buildClaimBasketHolderRewardCall(entry.basketId, asset),
+        data: buildClaimBasketHolderRewardsCall(entry.basketId, mask, entry.amounts.length - 1),
         sendTransaction: walletState.sendEvmTransaction,
         describeError: describePositionError,
         validateSimulation: (result) => {
+          if (!result) throw new Error("The basket reward claim simulation returned no payout.");
+          const paid = decodeFunctionResult({
+            abi: staticsBasketHolderRewardsAbi,
+            functionName: "claimBasketHolderRewards",
+            data: result,
+          });
           if (
-            !result ||
-            decodeFunctionResult({
-              abi: staticsBasketHolderRewardsAbi,
-              functionName: "claimBasketHolderReward",
-              data: result,
-            }) === 0n
+            paid.length !== entry.amounts.length ||
+            paid.some((value, position) => value !== (expectedByPosition.get(position) ?? 0n))
           ) {
-            throw new Error("The basket reward claim simulation returned nothing to claim.");
+            throw new Error(
+              "The basket reward payouts changed. Refresh and review the claim again."
+            );
           }
         },
         verifyConfirmation: async (receipt) => {
@@ -100,14 +152,17 @@ export function BasketWalletRewards() {
             eventName: "BasketHolderRewardClaimed",
             logs: receipt.logs.filter((log) => getAddress(log.address) === diamond),
             strict: true,
-          }).some(
+          }).filter(
             (event) =>
               event.args.basketId === entry.basketId &&
               getAddress(event.args.account) === wallet &&
-              getAddress(event.args.asset) === asset &&
               event.args.amount > 0n
           );
-          if (!paid)
+          const paidAssets = new Set(paid.map((event) => getAddress(event.args.asset)));
+          if (
+            paid.length !== rewards.length ||
+            rewards.some(({ token }) => !paidAssets.has(token.address))
+          )
             throw new Error("The receipt did not contain the reviewed basket reward claim.");
         },
       });
@@ -194,6 +249,9 @@ export function BasketWalletRewards() {
         <div className="reward-position-list">
           {basketRewards.data.entries.map((entry) => {
             const earned = entry.amounts.filter((item) => item.amount > 0n);
+            const eligible = earned.filter((item) => !item.impaired);
+            const claimDisabled =
+              claimingBasketKey !== null || !walletClient.data || !walletState.isTargetChain;
             return (
               <article className="reward-position" key={entry.basketId.toString()}>
                 <div className="reward-position-heading">
@@ -219,26 +277,41 @@ export function BasketWalletRewards() {
                     })}
                   </p>
                 )}
+                {eligible.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={claimDisabled}
+                    onClick={() => void claimBasketRewards(entry, eligible)}
+                  >
+                    {claimingBasketKey === `${entry.basketId}:all`
+                      ? t("claiming")
+                      : t("claimAllBasketRewards")}
+                  </button>
+                )}
                 {earned.length > 0 ? (
                   <dl>
                     {earned.map((item) => (
                       <div key={item.token.address}>
                         <dt>{item.token.symbol}</dt>
                         <dd>
-                          {displayAmount(item.amount, item.token.decimals)}
+                          {item.token.metadataAvailable
+                            ? displayAmount(item.amount, item.token.decimals)
+                            : t("basketRewardBaseUnits", {
+                                amount: item.amount.toString(),
+                                symbol: item.token.symbol,
+                              })}
+                          {item.impaired && <span>{t("impairedBasketReward")}</span>}
                           <button
                             type="button"
-                            onClick={() => void claimBasketRewards(entry, item)}
-                            disabled={
-                              claimingBasketKey !== null ||
-                              !walletClient.data ||
-                              !walletState.isTargetChain
-                            }
-                            aria-label={t("claimBasketAsset", { symbol: item.token.symbol })}
+                            onClick={() => void claimBasketRewards(entry, [item])}
+                            disabled={claimDisabled}
+                            aria-label={t(item.impaired ? "retryBasketAsset" : "claimBasketAsset", {
+                              symbol: item.token.symbol,
+                            })}
                           >
                             {claimingBasketKey === `${entry.basketId}:${item.token.address}`
                               ? t("claiming")
-                              : t("claim")}
+                              : t(item.impaired ? "retryBasketReward" : "claim")}
                           </button>
                         </dd>
                       </div>

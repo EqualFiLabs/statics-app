@@ -18,7 +18,12 @@ const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
 const provenance = JSON.parse(readFileSync(provenancePath, "utf8"));
 const checksum = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-for (const file of ["dist/basket-conversion.js", "dist/basket-conversion.d.ts"]) {
+for (const file of [
+  "dist/basket-conversion.js",
+  "dist/basket-conversion.d.ts",
+  "dist/packed-basket-amounts.js",
+  "dist/packed-basket-amounts.d.ts",
+]) {
   const bytes = readFileSync(resolve(sdk, file));
   writeFileSync(new URL(file, destination), bytes);
   provenance.checksums[file] = checksum(bytes);
@@ -34,6 +39,9 @@ provenance.basketConversionSource = {
 };
 provenance.basketConversionSourceChecksums = {
   "src/basket-conversion.ts": checksum(readFileSync(resolve(sdk, "src/basket-conversion.ts"))),
+  "src/packed-basket-amounts.ts": checksum(
+    readFileSync(resolve(sdk, "src/packed-basket-amounts.ts"))
+  ),
 };
 writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + "\n");
 writeFileSync(provenancePath, JSON.stringify(provenance, null, 2) + "\n");

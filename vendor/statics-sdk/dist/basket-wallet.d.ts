@@ -28,8 +28,8 @@ export declare const staticsWalletCreditAbi: readonly [{
         readonly type: "uint256";
         readonly name: "loanId";
     }, {
-        readonly type: "uint256[]";
-        readonly name: "grossAmountsIn";
+        readonly type: "bytes";
+        readonly name: "packedGrossAmountsIn";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256[]";
@@ -544,15 +544,9 @@ export declare const staticsLendingErrorAbi: readonly [{
         readonly name: "received";
     }];
 }, {
-    readonly name: "InvalidExtensionInputLength";
+    readonly name: "InvalidPackedAmounts";
     readonly type: "error";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "provided";
-    }, {
-        readonly type: "uint256";
-        readonly name: "required";
-    }];
+    readonly inputs: readonly [];
 }];
 export declare const staticsBasketHolderRewardsAbi: readonly [{
     readonly name: "basketHolderEarned";
@@ -599,19 +593,26 @@ export declare const staticsBasketHolderRewardsAbi: readonly [{
         readonly type: "bool";
     }];
 }, {
-    readonly name: "claimBasketHolderReward";
+    readonly name: "claimBasketHolderRewards";
     readonly type: "function";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly type: "uint256";
         readonly name: "basketId";
     }, {
-        readonly type: "address";
-        readonly name: "asset";
+        readonly type: "uint32";
+        readonly name: "assetMask";
     }];
     readonly outputs: readonly [{
-        readonly type: "uint256";
+        readonly type: "uint256[]";
         readonly name: "paid";
+    }];
+}, {
+    readonly name: "InvalidBasketHolderRewardAssetMask";
+    readonly type: "error";
+    readonly inputs: readonly [{
+        readonly type: "uint32";
+        readonly name: "assetMask";
     }];
 }, {
     readonly name: "claimBasketHolderRewardFor";
@@ -953,7 +954,10 @@ export declare function buildRepayCall(loanId: bigint): Hex;
 export declare function buildExtendCall(loanId: bigint, grossAmountsIn: readonly bigint[]): Hex;
 export declare function buildRecoverCall(loanId: bigint): Hex;
 export declare function buildFundBasketHolderRewardsCall(basketId: bigint, asset: Address, amount: bigint): Hex;
-export declare function buildClaimBasketHolderRewardCall(basketId: bigint, asset: Address): Hex;
+/** Bit 0 selects the BasketToken, and bits 1 through N select constituents in order. */
+export declare function buildBasketHolderRewardMask(positions: readonly number[], constituentCount: number): number;
+/** The claim returns N+1 amounts in bit order, with zero for each unselected asset. */
+export declare function buildClaimBasketHolderRewardsCall(basketId: bigint, assetMask: number, constituentCount: number): Hex;
 export declare function buildClaimBasketHolderRewardForCall(basketId: bigint, account: Address, asset: Address): Hex;
 export declare function buildClaimForManyBasketHolderRewardsCall(basketId: bigint, asset: Address, accounts: readonly Address[]): Hex;
 export declare function buildSetBasketHolderThirdPartyClaimsAllowedCall(allowed: boolean): Hex;

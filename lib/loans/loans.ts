@@ -527,7 +527,8 @@ const loanErrorMessages: Readonly<Record<string, string>> = {
   LoanNotRecoverable: "The recovery grace period has not ended.",
   MaturityOverflow: "This loan cannot be extended beyond the protocol time limit.",
   InsufficientTransferReceived: "A transferred asset arrived below the required amount.",
-  InvalidExtensionInputLength: "The extension must provide one amount per principal asset.",
+  InvalidPackedAmounts:
+    "The extension requires a valid amount for each principal asset. Review a new quote.",
   ERC20InsufficientBalance: "The wallet does not have enough of the required token.",
   ERC20InsufficientAllowance: "Approve the exact required token amount before continuing.",
 };

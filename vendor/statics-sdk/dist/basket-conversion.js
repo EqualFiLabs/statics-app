@@ -1,7 +1,6 @@
-import { encodeAbiParameters, encodeFunctionData, erc20Abi, keccak256, parseAbi, parseAbiParameters, zeroAddress, } from "viem";
+import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, erc20Abi, keccak256, parseAbi, parseAbiParameters, zeroAddress, zeroHash, } from "viem";
+import { MAX_BASKET_CONSTITUENTS, packBasketAmounts, unpackBasketAmounts } from "./packed-basket-amounts.js";
 const key = "(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks)";
-const route = `(address[] currencies,${key}[] pools,bytes[] hookData)`;
-const request = `(uint256 deadline,uint256 limit,uint256[] routeLimits,bool preset,${route}[] routes)`;
 const step = `(${key} key,(bool zeroForOne,int256 amountSpecified,uint160 sqrtPriceLimitX96) params,bytes data)`;
 const bounds = "(uint256 maxQuoteIn,uint256 minQuoteOut,uint256 minBasketOut,uint256 deadline)";
 export const staticsBasketConversionAbi = parseAbi([
@@ -14,53 +13,97 @@ export const staticsBasketConversionAbi = parseAbi([
     "event BasketConversionMarketCreated(bytes32 indexed poolId,uint256 indexed basketId,address indexed quote)",
     "event BasketConversionMarketDecommissioned(bytes32 indexed poolId)",
 ]);
-export const staticsBasketConversionZapAbi = parseAbi([
-    `function buy(bytes32 poolId,uint256 shares,address receiver,${request} r) returns (uint256)`,
-    `function sell(bytes32 poolId,uint256 shares,address receiver,${request} r) returns (uint256)`,
+export const staticsBasketConversionErrorAbi = parseAbi([
+    "error InvalidPackedAmounts()",
+    "error InvalidConversionPreset()",
 ]);
-export const staticsBasketConversionHookAbi = parseAbi([
-    "struct ConversionPoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }",
-    "struct ConversionRoute { address[] currencies; ConversionPoolKey[] pools; bytes[] hookData; }",
-    "function setPreset(bytes32 poolId,bool buying,ConversionRoute[] paths)",
-    "function preset(bytes32 poolId,bool buying) view returns (ConversionRoute[] paths)",
-    "event BasketConversionPresetSet(bytes32 indexed poolId,bool indexed buying,bytes32 routesHash)",
-]);
+const poolKeyComponents = parseAbiParameters("address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks");
+const poolKeyParameters = [{ type: "tuple", components: poolKeyComponents }];
+const routeParameter = {
+    name: "routes", type: "tuple[]", components: [
+        { name: "currencies", type: "address[]" },
+        { name: "pools", type: "tuple[]", components: poolKeyComponents },
+        { name: "hookData", type: "bytes[]" },
+    ],
+};
+const requestParameter = {
+    name: "r", type: "tuple", components: [
+        ...parseAbiParameters("uint256 deadline,uint256 limit,bytes routeLimits,bytes32 expectedPresetHash"),
+        routeParameter,
+    ],
+};
+const requestParameters = [requestParameter];
+const routeParameters = [routeParameter];
+const zapFunction = {
+    type: "function", stateMutability: "nonpayable",
+    inputs: [...parseAbiParameters("bytes32 poolId,uint256 shares,address receiver"), requestParameter],
+    outputs: [{ type: "uint256" }],
+};
+export const staticsBasketConversionZapAbi = [
+    { ...zapFunction, name: "buy" },
+    { ...zapFunction, name: "sell" },
+    ...staticsBasketConversionErrorAbi,
+];
+export const staticsBasketConversionHookAbi = [
+    ...staticsBasketConversionErrorAbi,
+    ...parseAbi([
+        "struct ConversionPoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }",
+        "struct ConversionRoute { address[] currencies; ConversionPoolKey[] pools; bytes[] hookData; }",
+        "function setPreset(bytes32 poolId,bool buying,ConversionRoute[] paths)",
+        "function preset(bytes32 poolId,bool buying) view returns (ConversionRoute[] paths)",
+        "event BasketConversionPresetSet(bytes32 indexed poolId,bool indexed buying,bytes32 routesHash)",
+    ]),
+];
 export const staticsBasketConversionRouterAbi = parseAbi([
     `function execute(bytes32 poolId,${step}[] steps,uint256 prefund,${bounds} bounds) returns (int256 quoteDelta)`,
+    "error InvalidPackedAmounts()",
 ]);
-const requestParameters = parseAbiParameters(`${request} r`);
-const poolKeyParameters = parseAbiParameters(key);
 const maxSwapAmount = (1n << 127n) - 1n;
 const minSqrtPriceLimit = 4295128740n;
 const maxSqrtPriceLimit = 1461446703485210103287273052203988822378723970341n;
 const shareScale = 10n ** 18n;
+function conversionPoolId(pool) {
+    return keccak256(encodeAbiParameters(poolKeyParameters, [pool]));
+}
 function same(left, right) {
     return left.toLowerCase() === right.toLowerCase();
 }
 function validateShareAmount(shares) {
-    if (shares <= 0n || shares > maxSwapAmount)
+    if (typeof shares !== "bigint" || shares <= 0n || shares > maxSwapAmount)
         throw new Error("invalid shares");
 }
 function uint(value, label) {
-    if (value < 0n || value >= 1n << 256n)
+    if (typeof value !== "bigint" || value < 0n || value >= 1n << 256n)
         throw new Error(`invalid ${label}`);
 }
 /** Bounds include existing basket charges and underlying swaps; no outer conversion fee is added. */
 export function validateBasketConversionRequest(r) {
     uint(r.deadline, "deadline");
     uint(r.limit, "aggregate bound");
-    if (r.routeLimits.length < 1 || r.routeLimits.length > 16)
-        throw new Error("invalid constituent count");
-    r.routeLimits.forEach(v => uint(v, "route bound"));
-    if (r.preset ? r.routes.length !== 0 : r.routes.length !== r.routeLimits.length)
+    const limits = unpackBasketAmounts(r.routeLimits);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(r.expectedPresetHash))
+        throw new Error("invalid conversion preset hash");
+    if (r.expectedPresetHash.toLowerCase() !== zeroHash) {
+        if (r.routes.length !== 0)
+            throw new Error("preset requests must omit inline routes");
+        return;
+    }
+    if (r.routes.length !== limits.length)
         throw new Error("route count mismatch");
     validateRouteShapes(r.routes);
+}
+function isByteString(value) {
+    return typeof value === "string" && /^0x(?:[0-9a-fA-F]{2})*$/.test(value);
 }
 function validateRouteShapes(routes) {
     for (const path of routes) {
         if (path.pools.length > 4 || path.currencies.length !== path.pools.length + 1 || path.hookData.length !== path.pools.length)
             throw new Error("invalid route shape");
+        if (path.hookData.some(data => !isByteString(data)))
+            throw new Error("invalid route hook data");
         const currencies = path.currencies.map(a => a.toLowerCase());
+        if (currencies.some(currency => !/^0x[0-9a-f]{40}$/.test(currency)))
+            throw new Error("invalid route currency");
         if (currencies.some(a => /^0x0{40}$/.test(a)) || new Set(currencies).size !== currencies.length)
             throw new Error("native or cyclic route");
         for (let i = 0; i < path.pools.length; i++) {
@@ -70,6 +113,13 @@ function validateRouteShapes(routes) {
                 throw new Error("pool currencies mismatch");
         }
     }
+}
+/** Matches the hash emitted by BasketConversionPresetSet for a nonempty preset. */
+export function hashBasketConversionRoutes(paths) {
+    if (paths.length < 1 || paths.length > MAX_BASKET_CONSTITUENTS)
+        throw new Error("invalid constituent route count");
+    validateRouteShapes(paths);
+    return keccak256(encodeAbiParameters(routeParameters, [paths]));
 }
 /** Hook modes are exact basket output when buying and exact basket input when selling. */
 export function encodeBasketConversionRequest(r) {
@@ -84,14 +134,33 @@ export function buildBasketConversionZapCall(mode, poolId, shares, receiver, r) 
     validateZap(shares, r);
     return encodeFunctionData({ abi: staticsBasketConversionZapAbi, functionName: mode, args: [poolId, shares, receiver, r] });
 }
-function validateRouter(steps, prefund, b) {
+function validateRouter(poolId, steps, prefund, b) {
     if (steps.length < 1 || steps.length > 4)
         throw new Error("invalid step count");
     uint(prefund, "prefund");
     Object.entries(b).forEach(([name, value]) => uint(value, name));
+    const conversion = steps.filter(({ key: pool }) => conversionPoolId(pool) === poolId.toLowerCase());
+    if (conversion.length === 0)
+        throw new Error("missing conversion step");
+    const { currency0, currency1, hooks } = conversion[0].key;
+    for (const step of steps) {
+        if (!same(step.key.currency0, currency0) || !same(step.key.currency1, currency1)) {
+            throw new Error("conversion step currency pair mismatch");
+        }
+        if (same(step.key.hooks, hooks) && !conversion.includes(step))
+            throw new Error("wrong conversion step pool");
+    }
+    for (const step of conversion) {
+        if (!isByteString(step.data))
+            throw new Error("invalid conversion step data");
+        const [request] = decodeAbiParameters(requestParameters, step.data);
+        if (encodeBasketConversionRequest(request).toLowerCase() !== step.data.toLowerCase()) {
+            throw new Error("noncanonical conversion step data");
+        }
+    }
 }
 export function buildBasketConversionRouterCall(poolId, steps, prefund, b) {
-    validateRouter(steps, prefund, b);
+    validateRouter(poolId, steps, prefund, b);
     return encodeFunctionData({ abi: staticsBasketConversionRouterAbi, functionName: "execute", args: [poolId, steps, prefund, b] });
 }
 export function buildCreateBasketConversionMarketCall(basketId, quote, maximumCreationFee, deadline) {
@@ -106,7 +175,7 @@ export async function simulateBasketConversionZap(client, zap, payer, mode, pool
     return client.simulateContract({ address: zap, account: payer, abi: staticsBasketConversionZapAbi, functionName: mode, args: [poolId, shares, receiver, r] });
 }
 export async function simulateBasketConversionRouter(client, router, payer, poolId, steps, prefund, b) {
-    validateRouter(steps, prefund, b);
+    validateRouter(poolId, steps, prefund, b);
     return client.simulateContract({ address: router, account: payer, abi: staticsBasketConversionRouterAbi, functionName: "execute", args: [poolId, steps, prefund, b] });
 }
 /** Discover registered identities over an explicit block range; retired markets remain discoverable. */
@@ -160,10 +229,19 @@ async function loadConversionMarket(client, diamond, identity) {
         !same(market.quote, quote) || !same(market.key.hooks, configuration.hook)) {
         throw new Error("conversion market unavailable");
     }
+    const [currency0, currency1] = [market.quote.toLowerCase(), market.basketToken.toLowerCase()].sort();
+    if (currency0 === currency1 || currency0 === zeroAddress ||
+        market.key.currency0.toLowerCase() !== currency0 || market.key.currency1.toLowerCase() !== currency1 ||
+        conversionPoolId(market.key) !== poolId.toLowerCase()) {
+        throw new Error("conversion market identity mismatch");
+    }
     const basket = await client.readContract({ address: diamond, abi: basketQuoteAbi,
         functionName: "basket", args: [market.basketId], blockNumber });
     if (basket.status !== 0 || !same(basket.token, market.basketToken))
         throw new Error("conversion market unavailable");
+    if (basket.assets.length < 1 || basket.assets.length > MAX_BASKET_CONSTITUENTS) {
+        throw new Error("invalid constituent route count");
+    }
     return { blockNumber, timestamp: block.timestamp, market, configuration, basket };
 }
 async function requireZapDistributor(client, diamond, basketId, zap, blockNumber) {
@@ -176,8 +254,30 @@ function readConstituentAmounts(client, diamond, basketId, mode, shares, blockNu
     return client.readContract({ address: diamond, abi: basketQuoteAbi,
         functionName: mode === "buy" ? "quoteMint" : "quoteRedeem", args: [basketId, shares], blockNumber });
 }
+function copyRoutes(paths) {
+    return paths.map(path => ({
+        currencies: [...path.currencies], pools: path.pools.map(pool => ({ ...pool })), hookData: [...path.hookData],
+    }));
+}
+function validateConstituentRoutes(routes, assets, quote, hook) {
+    if (routes.length !== assets.length ||
+        routes.some(({ currencies, pools }, index) => currencies.length === 0 || !same(currencies[0], quote) ||
+            !same(currencies[currencies.length - 1], assets[index]) ||
+            pools.some((pool) => same(pool.hooks, hook)))) {
+        throw new Error("invalid constituent routes");
+    }
+    validateRouteShapes(routes);
+}
+async function requireSupportedRouteCurrencies(client, diamond, routes, blockNumber) {
+    const currencies = new Set(routes.flatMap(path => path.currencies.map(currency => currency.toLowerCase())));
+    const basketCurrencies = await Promise.all([...currencies].map(currency => client.readContract({
+        address: diamond, abi: basketQuoteAbi, functionName: "isBasketToken", args: [currency], blockNumber,
+    })));
+    if (basketCurrencies.some(Boolean))
+        throw new Error("basket tokens are unsupported in constituent routes");
+}
 function validateSlippage(slippageBps) {
-    if (slippageBps < 0n || slippageBps > 500n)
+    if (typeof slippageBps !== "bigint" || slippageBps < 0n || slippageBps > 500n)
         throw new Error("invalid slippage");
 }
 async function quoteConversionLegs(client, quoter, mode, routes, amounts, blockNumber) {
@@ -186,6 +286,7 @@ async function quoteConversionLegs(client, quoter, mode, routes, amounts, blockN
     const buying = mode === "buy";
     return Promise.all(routes.map(async ({ pools, currencies, hookData }, index) => {
         const exactAmount = amounts[index];
+        uint(exactAmount, "constituent amount");
         if (pools.length === 0 || exactAmount === 0n)
             return exactAmount;
         if (exactAmount > maxSwapAmount)
@@ -210,6 +311,7 @@ async function quoteConversionLegs(client, quoter, mode, routes, amounts, blockN
                 blockNumber,
             });
         const [quoteAmount] = result.result;
+        uint(quoteAmount, "constituent quote");
         if (quoteAmount === 0n)
             throw new Error("constituent route returned no quote");
         if (quoteAmount > maxSwapAmount)
@@ -217,19 +319,24 @@ async function quoteConversionLegs(client, quoter, mode, routes, amounts, blockN
         return quoteAmount;
     }));
 }
-function buildQuotedRequest(routes, legs, mode, slippageBps, timestamp) {
+function buildQuotedRequest(routes, legs, mode, slippageBps, timestamp, expectedPresetHash = zeroHash) {
     const total = legs.reduce((acc, amount) => acc + amount, 0n);
     if (total > maxSwapAmount)
         throw new Error("aggregate quote exceeds the swap limit");
     const bound = (value) => mode === "buy"
         ? (value * (10000n + slippageBps) + 9999n) / 10000n
         : value * (10000n - slippageBps) / 10000n;
+    const quoteLimits = legs.map(bound);
     const request = {
-        deadline: timestamp + 120n, limit: bound(total), routeLimits: legs.map(bound), preset: false, routes,
+        deadline: timestamp + 120n,
+        limit: bound(total),
+        routeLimits: packBasketAmounts(quoteLimits),
+        expectedPresetHash,
+        routes: expectedPresetHash === zeroHash ? routes : [],
     };
     if (request.limit === 0n)
         throw new Error("conversion quote too small");
-    return { total, request };
+    return { total, request, quoteLimits };
 }
 export async function quoteReviewedBasketConversion(client, diamond, quoter, reviewed, mode, shares, slippageBps) {
     validateShareAmount(shares);
@@ -237,8 +344,7 @@ export async function quoteReviewedBasketConversion(client, diamond, quoter, rev
     const { blockNumber, timestamp, market, configuration, basket } = await loadConversionMarket(client, diamond, reviewed);
     if (mode === "sell")
         await requireZapDistributor(client, diamond, market.basketId, configuration.zap, blockNumber);
-    if (basket.assets.length === 0 || basket.assets.length > 16 ||
-        basket.assets.length !== reviewed.assets.length || basket.assets.length !== reviewed.pools.length ||
+    if (basket.assets.length !== reviewed.assets.length || basket.assets.length !== reviewed.pools.length ||
         basket.assets.some((asset, index) => !same(asset, reviewed.assets[index])))
         throw new Error("incomplete constituent routes");
     const routes = reviewed.assets.map((asset, index) => {
@@ -253,13 +359,14 @@ export async function quoteReviewedBasketConversion(client, diamond, quoter, rev
                 (same(pool.currency1, reviewed.quote) && same(pool.currency0, asset)))) {
             throw new Error("missing reviewed constituent route");
         }
-        return { currencies: [reviewed.quote, asset], pools: [pool], hookData: ["0x"] };
+        return { currencies: [reviewed.quote, asset], pools: [{ ...pool }], hookData: ["0x"] };
     });
-    validateRouteShapes(routes);
+    validateConstituentRoutes(routes, basket.assets, market.quote, configuration.hook);
+    await requireSupportedRouteCurrencies(client, diamond, routes, blockNumber);
     const amounts = await readConstituentAmounts(client, diamond, market.basketId, mode, shares, blockNumber);
     const legs = await quoteConversionLegs(client, quoter, mode, routes, amounts, blockNumber);
-    const quoted = buildQuotedRequest(routes, legs, mode, slippageBps, timestamp);
-    return { blockNumber, ...quoted, zap: configuration.zap, basketToken: market.basketToken };
+    const { total, request } = buildQuotedRequest(routes, legs, mode, slippageBps, timestamp);
+    return { blockNumber, total, request, zap: configuration.zap, basketToken: market.basketToken };
 }
 export const staticsBasketWalletBalanceAbi = parseAbi([
     "function lockedBalanceOf(address wallet) view returns (uint256)",
@@ -301,17 +408,12 @@ function buildWalletRouterCall(poolId, pool, quote, mode, shares, request) {
 /** Quote against a trusted deployment. Re-simulate the prepared call from the payer after any approval. */
 export async function quoteBasketConversion(client, options) {
     const { diamond, quoter, payer, poolId, chainId, mode, shares, slippageBps, execution } = options;
+    const callerRoutes = options.routes === undefined ? undefined : copyRoutes(options.routes);
     const buying = mode === "buy";
     validateShareAmount(shares);
     validateSlippage(slippageBps);
     const { blockNumber, timestamp, market, configuration, basket } = await loadConversionMarket(client, diamond, options);
     const { quote, basketToken, basketId } = market;
-    const [currency0, currency1] = [quote.toLowerCase(), basketToken.toLowerCase()].sort();
-    if (currency0 === currency1 || currency0 === zeroAddress ||
-        market.key.currency0.toLowerCase() !== currency0 || market.key.currency1.toLowerCase() !== currency1 ||
-        keccak256(encodeAbiParameters(poolKeyParameters, [market.key])) !== poolId.toLowerCase()) {
-        throw new Error("conversion market identity mismatch");
-    }
     const viaZap = execution.kind === "zap";
     const to = viaZap ? configuration.zap : configuration.router;
     const receiver = viaZap ? execution.receiver ?? payer : payer;
@@ -325,31 +427,42 @@ export async function quoteBasketConversion(client, options) {
     if (walletShares && walletShares.spendable < shares) {
         throw new InsufficientBasketConversionSharesError(shares, walletShares.spendable, walletShares.locked);
     }
-    const routes = options.routes ?? await client.readContract({
+    const usePreset = callerRoutes === undefined;
+    const routes = usePreset ? copyRoutes(await client.readContract({
         address: configuration.hook, abi: staticsBasketConversionHookAbi, functionName: "preset",
         args: [poolId, buying], blockNumber,
-    });
-    if (routes.length !== basket.assets.length || routes.length === 0 || routes.length > 16 ||
-        routes.some(({ currencies, pools }, index) => currencies.length === 0 || !same(currencies[0], quote) ||
-            !same(currencies[currencies.length - 1], basket.assets[index]) ||
-            pools.some((pool) => same(pool.hooks, configuration.hook)))) {
-        throw new Error("invalid constituent routes");
-    }
-    validateRouteShapes(routes);
+    })) : callerRoutes;
+    if (usePreset && routes.length === 0)
+        throw new Error("missing conversion preset routes");
+    validateConstituentRoutes(routes, basket.assets, quote, configuration.hook);
+    const expectedPresetHash = usePreset ? hashBasketConversionRoutes(routes) : zeroHash;
     const token = buying ? quote : basketToken;
     const spender = buying || viaZap ? to : diamond;
-    const currencies = new Set(routes.flatMap((path) => path.currencies.map((currency) => currency.toLowerCase())));
-    const [amounts, supply, allowance, basketCurrencies] = await Promise.all([
+    const [amounts, supply, allowance] = await Promise.all([
         readConstituentAmounts(client, diamond, basketId, mode, shares, blockNumber),
         client.readContract({ address: basketToken, abi: erc20Abi, functionName: "totalSupply", blockNumber }),
         client.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [payer, spender], blockNumber }),
-        Promise.all([...currencies].map((currency) => client.readContract({ address: diamond, abi: basketQuoteAbi,
-            functionName: "isBasketToken", args: [currency], blockNumber }))),
+        requireSupportedRouteCurrencies(client, diamond, routes, blockNumber),
     ]);
-    if (basketCurrencies.some(Boolean))
-        throw new Error("basket tokens are unsupported in constituent routes");
+    if (amounts.length !== routes.length || basket.bundleAmounts.length !== routes.length) {
+        throw new Error("incomplete constituent amounts");
+    }
+    uint(supply, "basket supply");
+    const nextSupply = buying ? supply + shares : supply - shares;
+    uint(nextSupply, "basket supply after conversion");
+    const basketLegs = basket.assets.map((asset, index) => {
+        const bundle = basket.bundleAmounts[index];
+        uint(bundle, "constituent bundle amount");
+        const currentBacking = backing(bundle, supply);
+        const nextBacking = backing(bundle, nextSupply);
+        const baseAmount = buying ? nextBacking - currentBacking : currentBacking - nextBacking;
+        const amount = amounts[index];
+        const feeAmount = buying ? amount - baseAmount : baseAmount - amount;
+        uint(feeAmount, "constituent fee amount");
+        return { asset, baseAmount, amount, feeAmount };
+    });
     const quoteLegs = await quoteConversionLegs(client, quoter, mode, routes, amounts, blockNumber);
-    const { total, request } = buildQuotedRequest(routes, quoteLegs, mode, slippageBps, timestamp);
+    const { total, request, quoteLimits } = buildQuotedRequest(routes, quoteLegs, mode, slippageBps, timestamp, expectedPresetHash);
     const requiredAllowance = buying ? request.limit : shares;
     const transaction = { to, data: viaZap
             ? buildBasketConversionZapCall(mode, poolId, shares, receiver, request)
@@ -362,15 +475,9 @@ export async function quoteBasketConversion(client, options) {
             transaction: allowance < requiredAllowance ? { to: token, data: encodeFunctionData({ abi: erc20Abi,
                     functionName: "approve", args: [spender, requiredAllowance] }) } : undefined,
         },
-        constituents: basket.assets.map((asset, index) => {
-            const bundle = basket.bundleAmounts[index];
-            const currentBacking = backing(bundle, supply);
-            const baseAmount = buying ? backing(bundle, supply + shares) - currentBacking
-                : currentBacking - backing(bundle, supply - shares);
-            const amount = amounts[index];
-            return { asset, baseAmount, amount, feeAmount: buying ? amount - baseAmount : baseAmount - amount,
-                quoteAmount: quoteLegs[index], quoteLimit: request.routeLimits[index], route: routes[index] };
-        }),
+        constituents: basketLegs.map((leg, index) => ({
+            ...leg, quoteAmount: quoteLegs[index], quoteLimit: quoteLimits[index], route: routes[index],
+        })),
     };
 }
 async function readWalletShares(client, token, payer, blockNumber) {

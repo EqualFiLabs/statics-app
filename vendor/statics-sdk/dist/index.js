@@ -1,3 +1,4 @@
+import { packBasketAmounts } from "./packed-basket-amounts.js";
 import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, parseAbiParameters, toHex, } from "viem";
 export { robinhoodChain } from "./generated/robinhoodChain.js";
 export const BPS = 10000n;
@@ -590,7 +591,7 @@ export function allowsExposureIncrease(status) {
 }
 export const staticsAbi = [...parseAbi([
     "function borrow(uint256 basketId, uint256 sharesIn, address receiver) returns (uint256 loanId, uint256[] principals)",
-    "function extend(uint256 loanId, uint256[] grossAmountsIn) returns (uint256[] receivedAmounts)",
+    "function extend(uint256 loanId, bytes packedGrossAmountsIn) returns (uint256[] receivedAmounts)",
     "function loan(uint256 loanId) view returns ((address borrower, uint256 basketId, uint256 collateralShares, uint256 feeShares, uint256 debtShares, uint256 penaltyShares, uint40 maturity, address[] assets, uint256[] principals))",
     "function outstandingPrincipal(uint256 basketId, address asset) view returns (uint256)",
     "function quoteBorrow(uint256 basketId, uint256 sharesIn) view returns ((uint256 feeShares, uint256 collateralShares, uint256 debtShares, uint256 penaltyShares, address[] assets, uint256[] principals) result)",
@@ -612,7 +613,8 @@ export const staticsAbi = [...parseAbi([
     "function basketHolderEarned(uint256 basketId, address account, address asset) view returns (uint256 amount)",
     "function basketHolderRewardReserve(uint256 basketId, address asset) view returns (uint256 amount)",
     "function basketHolderThirdPartyClaimsAllowed(address account) view returns (bool)",
-    "function claimBasketHolderReward(uint256 basketId, address asset) returns (uint256 paid)",
+    "function claimBasketHolderRewards(uint256 basketId, uint32 assetMask) returns (uint256[] paid)",
+    "error InvalidBasketHolderRewardAssetMask(uint32 assetMask)",
     "function claimBasketHolderRewardFor(uint256 basketId, address account, address asset) returns (uint256 paid)",
     "function claimForMany(uint256 basketId, address asset, address[] accounts) returns (uint256 totalPaid)",
     "function fundBasketHolderRewards(uint256 basketId, address asset, uint256 amount) returns (uint256 received)",
@@ -638,16 +640,16 @@ export const staticsAbi = [...parseAbi([
     "event BasketLaunchProgress(uint256 indexed basketId, uint256 completedPools, uint256 totalPools)",
     "event BasketLaunchCancelled(uint256 indexed basketId)",
     "event PreparedBasketTokenDeployed(bytes32 indexed preparationId, uint256 indexed basketId, address token)",
+    "function mint(uint256 basketId, uint256 shares, address receiver, bytes packedMaxAmountsIn) returns (uint256[] amountsIn)",
+    "function redeem(uint256 basketId, uint256 shares, address receiver, bytes packedMinAmountsOut) returns (uint256[] amountsOut)",
     "function isBasketAssetImpaired(uint256 basketId, address asset) view returns (bool)",
-    "function redeemImpaired(uint256 basketId, uint256 shares, address receiver, uint256[] minAmountsOut) returns (uint256[] amountsOut)",
+    "function redeemImpaired(uint256 basketId, uint256 shares, address receiver, bytes packedMinAmountsOut) returns (uint256[] amountsOut)",
     "function quoteRedeemImpaired(uint256 basketId, uint256 shares) view returns (uint256[] amountsOut)",
     "function registerMorphoMarket((address loanToken, address collateralToken, address oracle, address irm, uint256 lltv) params, uint8 mode) returns (bytes32 marketId)",
     "function morphoMarket(bytes32 marketId) view returns (((address loanToken, address collateralToken, address oracle, address irm, uint256 lltv) params, uint8 mode) config)",
     "event MorphoMarketRegistered(bytes32 indexed marketId, address indexed collateralToken, uint8 mode)",
     "function canonicalPool(uint256 basketId, address asset) view returns ((bytes32 poolId, address basketToken, address asset, address currency0, address currency1, address hook, uint24 lpFee, int24 tickSpacing, int24 spotTick) pool)",
     "function protocolPolActivationFee() view returns (uint256 amount)",
-    "function mint(uint256 basketId,uint256 shares,address receiver,uint256[] maxAmountsIn) returns (uint256[] amountsIn)",
-    "function redeem(uint256 basketId,uint256 shares,address receiver,uint256[] minAmountsOut) returns (uint256[] amountsOut)",
     "function quoteMint(uint256 basketId,uint256 shares) view returns (uint256[] amountsIn)",
     "function quoteRedeem(uint256 basketId,uint256 shares) view returns (uint256[] amountsOut)",
     "function basket(uint256 basketId) view returns ((address token,address creator,uint8 status,address[] assets,uint256[] bundleAmounts,(uint256 minActionShares,uint256 feeShares)[] mintFeeTiers,(uint256 minActionShares,uint256 feeShares)[] redemptionFeeTiers,uint16 flashFeeBps,uint16 originationFeeBps,uint16 extensionFeeBps,uint16 ltvBps,uint16 recoveryPenaltyBps,uint40 loanDuration) result)",
@@ -948,6 +950,7 @@ export const basketTokenAbi = parseAbi([
 ]);
 export const staticsDollarTokenAbi = basketTokenAbi;
 export const staticsBasketErrorAbi = parseAbi([
+    "error InvalidPackedAmounts()",
     "error BasketNotFound(uint256 basketId)",
     "error InvalidBasketDefinition()",
     "error FeeExceedsCap(uint16 feeBps)",
@@ -1538,12 +1541,6 @@ export function buildMintV4PositionCall(request) {
         args: [unlockData, request.deadline],
     });
 }
-export function buildMintCall(basketId, shares, receiver, maxAmountsIn) {
-    return encodeFunctionData({ abi: staticsAbi, functionName: "mint", args: [basketId, shares, receiver, maxAmountsIn] });
-}
-export function buildRedeemCall(basketId, shares, receiver, minAmountsOut) {
-    return encodeFunctionData({ abi: staticsAbi, functionName: "redeem", args: [basketId, shares, receiver, minAmountsOut] });
-}
 export function buildClaimRewardsCall(positionId, assets, receiver, minAmountsOut) {
     return encodeFunctionData({
         abi: staticsAbi,
@@ -1899,6 +1896,7 @@ export * from "./position-market.js";
 export { staticsRangeGaugeAbi, staticsGaugeIncentivesAbi, buildSetNonSwapStakerShareBpsCall, buildNonSwapStakerShareBpsCall, decodeNonSwapStakerShareBpsResult } from "./phase-one/index.js";
 export * from "./basket-wallet.js";
 export * from "./phase-one/range-gauges.js";
+export * from "./packed-basket-amounts.js";
 export function buildCreateBasketTransaction(params, pools, maxAmountsIn, launchDeadline, creationFee, polActivationFee) {
     return {
         data: encodeFunctionData({
@@ -1981,3 +1979,14 @@ function _validateUint256(value, label) {
 export const MIN_TICK_SPACING = 1;
 export const MAX_TICK_SPACING = 32_767;
 export const MAX_STATIC_LP_FEE_PIPS = 999_999;
+export function buildMintCall(basketId, shares, receiver, maxAmountsIn) {
+    return encodeFunctionData({ abi: staticsAbi, functionName: "mint", args: [basketId, shares, receiver, packBasketAmounts(maxAmountsIn)] });
+}
+export function buildRedeemCall(basketId, shares, receiver, minAmountsOut) {
+    return encodeFunctionData({ abi: staticsAbi, functionName: "redeem", args: [basketId, shares, receiver, packBasketAmounts(minAmountsOut)] });
+}
+export function buildRedeemImpairedCall(basketId, shares, receiver, minAmountsOut) {
+    return encodeFunctionData({
+        abi: staticsAbi, functionName: "redeemImpaired", args: [basketId, shares, receiver, packBasketAmounts(minAmountsOut)],
+    });
+}

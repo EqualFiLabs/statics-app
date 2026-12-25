@@ -32,14 +32,14 @@
     "package.json": "047657d558934ac444d1d1d5b6e816593b9200cddb62e64703462033b54cb66e"
   },
   "checksums": {
-    "dist/index.js": "7d5c0dd9609eb33d479a7b8303731ed2a5a308f0a674abfab1646ad9e3f4eee7",
-    "dist/index.d.ts": "18b72c00aa4880ad168bcf00c72c196e46ab36cb8a15b54bd3a8889bf488b5ba",
+    "dist/index.js": "c1d53dccfbdee7feb2b186b5bbd3b7b8c58b66c1d86a3aefd196a77a08e450b7",
+    "dist/index.d.ts": "e2d0bd7fab3d31f6ff4e0190e74e94673ae4db705d4ee90e393cf2f0b50b5e38",
     "dist/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/genesis-credit.d.ts": "ffef22c37b79e975da48093ce8e572db6bcdd5d8f0b34617f4fbc6cfbd60a779",
     "dist/generated/robinhoodChain.js": "69b5dbcb88d4f77e435c2ceaa7176ab51b727065dc12eb44200748922b48afec",
     "dist/generated/robinhoodChain.d.ts": "f6a12b08c2b8cd85c769583f8ffcc632719c75d638803c17a83f51bcc2984337",
-    "dist/phase-one/index.js": "0ebdad643a3c7d5ffbed82943ec05bc5fe2876eaa1b4915a121af36c536e8b5e",
-    "dist/phase-one/index.d.ts": "27d09726e728142828b7b69aa360047dcd3b3d252a4ad8d991a10b1b4eb1a36f",
+    "dist/phase-one/index.js": "328236023038fc06f82b3addbf304c962b0e9c4963230b44e3202231ecc6cd44",
+    "dist/phase-one/index.d.ts": "5e178a65cc5233444c9272d52cd112a4fde389bf06082c4490ebdfaa453f15c1",
     "dist/phase-one/gauge-incentives.js": "d19b73ed0a39cd0cfbd10139494b93edd37262b169fec1e6aea4b98ccb7fe22e",
     "dist/phase-one/gauge-incentives.d.ts": "674a6053dabc8d9cbfb4a21057510c6a135309199ea0a5d81c7c06c7ab488059",
     "dist/phase-one/market-tape.js": "96a4049d36914fa16ed19e421493085d36eaef562c73e6afe5911c09c0c73d27",
@@ -58,10 +58,12 @@
     "dist/phase-one/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/phase-one/position-market.d.ts": "ab065ee9363338f6c41a6bb13b703dc963e216e63d899e42f93bc5addecb1008",
     "dist/phase-one/position-market.js": "617404121aeb2abd7ebda24436dc033788dc9643819376d5060fd3ed5d40f706",
-    "dist/basket-conversion.js": "9f505ec9848dea18efde87a54ca9665fe1ac5c5095f70d752666bff3d5934089",
-    "dist/basket-conversion.d.ts": "e221c5574f529a021a42644ba3eec7d9210e4983825407650b88dcde917bad79",
-    "dist/basket-wallet.js": "98b16664e6a3b38019070d0cddce97983ffdea60585ec7355f7a3935685aa678",
-    "dist/basket-wallet.d.ts": "268ad556cfa2378431f1df39a731c9f5396cce8bfdd0255a79aed563830dadf1"
+    "dist/basket-conversion.js": "c3193b2359f3a738028109feea1b4d9f0e130b4424607cfee2dd7577f0c6433f",
+    "dist/basket-conversion.d.ts": "0aa15d4e428905d1dfbae3574cd16680d0660332e4dc65f787c985089db25f2b",
+    "dist/basket-wallet.js": "8c1060536ded778e64fb0aaca2364efba2da62e6526724dede68fa351ffbaf00",
+    "dist/basket-wallet.d.ts": "f47eb1ac4764405e4ece5c24292a7d57a768aaedaedc4c2bbedb22df1557b124",
+    "dist/packed-basket-amounts.js": "3a58bc8cc99f0516cbea0037376c861b2ff7e2a0913ab28545b8d20a56ca44d7",
+    "dist/packed-basket-amounts.d.ts": "679f250fc22a7b8461a0fdd616b80e939421ebe584970a8a89bec72be59d26da"
   },
   "batchRewardsSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
@@ -97,20 +99,22 @@
   "basketConversionSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
     "path": ".",
-    "commit": "cbc5e42a137b985c26f7fe1c45ee2bd708847f9c"
+    "commit": "a441b3e48b2651426efe7ce38324539bf3bbbdb7"
   },
   "basketConversionSourceChecksums": {
-    "src/basket-conversion.ts": "1b1835503df3f4d9349f144513c66b4805d65a9ea2bb79fcc4d95ad1cb552087"
+    "src/basket-conversion.ts": "49375c36dd612bc9f40a89e3df49a1b64b756df25ba3feab19e016b31f230ef8",
+    "src/packed-basket-amounts.ts": "f2d0ba1468636017ffa7bac269a7745cbb8e49d23b156e5b537d01f83e005510"
   },
   "basketWalletSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
     "path": ".",
-    "commit": "701805b537bec99656e8a0b22eb9d8d190c5698f"
+    "commit": "a441b3e48b2651426efe7ce38324539bf3bbbdb7"
   },
   "basketWalletSourceChecksums": {
     "package.json": "476bfd73a42096fcbf154315d2f001d5ef591896f85c831cca7716cd0ed686f3",
-    "src/index.ts": "01bfb7f35137a2f639c86070b3d8d0dda74c9ff801b6af2f84cf569e30e2ac84",
-    "src/basket-wallet.ts": "61fff0453f3dec5482fe0d2d40d70863d3c3dc17ae345c2a0bbb59585fe1520c",
-    "src/basket-conversion.ts": "1b1835503df3f4d9349f144513c66b4805d65a9ea2bb79fcc4d95ad1cb552087"
+    "src/index.ts": "adc4ddf212d2c0f7107dd8691c5b58230fc046d2d90d360aeee3e09c9023e961",
+    "src/basket-wallet.ts": "23357f78b1d02f9b26c27b1fd86c2d33fa1132528713072e044ce112fd551104",
+    "src/basket-conversion.ts": "49375c36dd612bc9f40a89e3df49a1b64b756df25ba3feab19e016b31f230ef8",
+    "src/packed-basket-amounts.ts": "f2d0ba1468636017ffa7bac269a7745cbb8e49d23b156e5b537d01f83e005510"
   }
 }

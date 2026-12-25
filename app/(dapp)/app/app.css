@@ -4674,6 +4674,10 @@
   border-radius: var(--radius-lg);
 }
 
+.basket-conversion-review {
+  overflow-wrap: anywhere;
+}
+
 .basket-card:hover {
   transform: translateY(-2px);
   border-color: var(--accent);

@@ -154,7 +154,7 @@ describe("basket action safety", () => {
     );
   });
 
-  it("loads the complete current basket registry without event history", async () => {
+  it("loads basket exits without event history or impaired token wallet reads", async () => {
     const deployment = {
       chainId: 31_337,
       deploymentStartBlock: 1n,
@@ -180,61 +180,74 @@ describe("basket action safety", () => {
         oracle: hash,
       },
     } satisfies DollarDeployment;
+    const impairment = vi.fn().mockReturnValue(true);
+    const wallet = "0x0000000000000000000000000000000000000040";
     const publicClient = {
       getBlockNumber: async () => 100n,
       getContractEvents: vi.fn(),
-      readContract: async ({
-        address,
-        functionName,
-      }: {
-        address: Address;
-        functionName: string;
-      }) => {
-        if (functionName === "basketCount") return 1n;
-        if (functionName === "basket") {
-          return {
-            token: basketToken,
-            creator: diamond,
-            status: BasketStatus.Active,
-            assets: [asset],
-            bundleAmounts: [1n],
-            mintFeeTiers: [],
-            redemptionFeeTiers: [],
-            flashFeeBps: 0,
-            originationFeeBps: 0,
-            extensionFeeBps: 0,
-            ltvBps: 0,
-            loanDuration: 1,
-          };
+      readContract: vi.fn(
+        async ({ address, functionName }: { address: Address; functionName: string }) => {
+          if (functionName === "basketCount") return 1n;
+          if (functionName === "basket") {
+            return {
+              token: basketToken,
+              creator: diamond,
+              status: BasketStatus.Active,
+              assets: [asset],
+              bundleAmounts: [1n],
+              mintFeeTiers: [],
+              redemptionFeeTiers: [],
+              flashFeeBps: 0,
+              originationFeeBps: 0,
+              extensionFeeBps: 0,
+              ltvBps: 0,
+              loanDuration: 1,
+            };
+          }
+          if (functionName === "name") {
+            if (address === asset) throw new Error("missing");
+            return "Local Basket";
+          }
+          if (functionName === "symbol") {
+            if (address === asset) throw new Error("missing");
+            return "LOCAL";
+          }
+          if (functionName === "decimals") {
+            if (address === asset) throw new Error("missing");
+            return 18;
+          }
+          if (functionName === "totalSupply") return 10n;
+          if (functionName === "isBasketAssetImpaired") return impairment();
+          if (functionName === "vaultBalance") return 5n;
+          if (functionName === "balanceOf" && address === basketToken) return 3n;
+          if (functionName === "spendableBalanceOf" && address === basketToken) return 3n;
+          if (address === asset && ["balanceOf", "allowance"].includes(functionName))
+            throw new Error("Token wallet reads reverted");
+          throw new Error(`Unexpected read ${functionName}`);
         }
-        if (functionName === "name") {
-          if (address === asset) throw new Error("missing");
-          return "Local Basket";
-        }
-        if (functionName === "symbol") {
-          if (address === asset) throw new Error("missing");
-          return "LOCAL";
-        }
-        if (functionName === "decimals") {
-          if (address === asset) throw new Error("missing");
-          return 18;
-        }
-        if (functionName === "totalSupply") return 10n;
-        if (functionName === "isBasketAssetImpaired") return false;
-        if (functionName === "vaultBalance") return 5n;
-        throw new Error(`Unexpected read ${functionName}`);
-      },
+      ),
     } as unknown as PublicClient;
 
-    const catalog = await loadBasketCatalog(publicClient, deployment, null);
+    const catalog = await loadBasketCatalog(publicClient, deployment, wallet);
     expect(catalog.warning).toBeNull();
     expect(publicClient.getContractEvents).not.toHaveBeenCalled();
     expect(catalog.baskets[0].name).toBe("Local Basket");
     expect(catalog.baskets[0].constituents[0]).toMatchObject({
       vaultBalance: 5n,
-      walletBalance: 0n,
-      allowance: 0n,
+      impaired: true,
+      walletBalance: null,
+      allowance: null,
       token: { address: asset, metadataAvailable: false, decimals: 18 },
     });
+    expect(publicClient.readContract).not.toHaveBeenCalledWith(
+      expect.objectContaining({ address: asset, functionName: "balanceOf" })
+    );
+    expect(publicClient.readContract).not.toHaveBeenCalledWith(
+      expect.objectContaining({ address: asset, functionName: "allowance" })
+    );
+    impairment.mockReturnValue(false);
+    await expect(loadBasketCatalog(publicClient, deployment, wallet)).rejects.toThrow(
+      "Token wallet reads reverted"
+    );
   });
 });

@@ -1,6 +1,7 @@
 import {
   BaseError,
   ContractFunctionRevertedError,
+  RawContractError,
   decodeErrorResult,
   decodeFunctionResult,
   getAddress,
@@ -19,6 +20,7 @@ import {
 } from "@statics-protocol/sdk";
 
 import { staticsBasketWalletTokenAbi } from "@statics-protocol/sdk/basket-wallet";
+import { staticsBasketConversionErrorAbi } from "@statics-protocol/sdk/basket-conversion";
 
 import type { DollarDeployment } from "@/lib/dollar/deployment";
 import { describeTransportFailure } from "@/lib/protocol/errors";
@@ -42,8 +44,8 @@ export type BasketConstituent = Readonly<{
   impaired: boolean;
   bundleAmount: bigint;
   vaultBalance: bigint;
-  walletBalance: bigint;
-  allowance: bigint;
+  walletBalance: bigint | null;
+  allowance: bigint | null;
 }>;
 
 export type BasketRecord = Readonly<{
@@ -156,7 +158,14 @@ async function loadBasket(
   const constituents = await Promise.all(
     configured.assets.map(async (asset, index): Promise<BasketConstituent> => {
       const address = getAddress(asset);
-      const [metadata, vaultBalance, constituentBalance, allowance, impaired] = await Promise.all([
+      const impaired = await publicClient.readContract({
+        address: deployment.contracts.diamond,
+        abi: phaseTwoExitAbi,
+        functionName: "isBasketAssetImpaired",
+        args: [basketId, address],
+        blockNumber,
+      });
+      const [metadata, vaultBalance, constituentBalance, allowance] = await Promise.all([
         loadTokenMetadata(publicClient, address, undefined, blockNumber),
         publicClient.readContract({
           address: deployment.contracts.diamond,
@@ -165,7 +174,7 @@ async function loadBasket(
           args: [basketId, address],
           blockNumber,
         }),
-        wallet
+        wallet && !impaired
           ? publicClient.readContract({
               address,
               abi: basketTokenAbi,
@@ -173,8 +182,8 @@ async function loadBasket(
               args: [wallet],
               blockNumber,
             })
-          : 0n,
-        wallet
+          : null,
+        wallet && !impaired
           ? publicClient.readContract({
               address,
               abi: basketTokenAbi,
@@ -182,14 +191,7 @@ async function loadBasket(
               args: [wallet, deployment.contracts.diamond],
               blockNumber,
             })
-          : 0n,
-        publicClient.readContract({
-          address: deployment.contracts.diamond,
-          abi: phaseTwoExitAbi,
-          functionName: "isBasketAssetImpaired",
-          args: [basketId, address],
-          blockNumber,
-        }),
+          : null,
       ]);
       return {
         token: metadata,
@@ -350,7 +352,11 @@ export function deriveBasketActionAvailability(input: {
     for (let index = 0; index < input.constituents.length; index += 1) {
       const maximum = maximumWithSlippage(input.quoteAmounts[index] ?? 0n, input.slippageBps);
       const constituent = input.constituents[index];
-      if (!constituent || constituent.walletBalance < maximum) {
+      if (
+        !constituent ||
+        constituent.walletBalance === null ||
+        constituent.walletBalance < maximum
+      ) {
         return {
           kind: "blocked",
           label: "Mint unavailable",
@@ -358,7 +364,7 @@ export function deriveBasketActionAvailability(input: {
           executable: false,
         };
       }
-      if (constituent.allowance < maximum) {
+      if (constituent.allowance === null || constituent.allowance < maximum) {
         return {
           kind: "approve",
           label: "Mint basket",
@@ -380,6 +386,9 @@ export function deriveBasketActionAvailability(input: {
 const basketErrorMessages: Readonly<Record<string, string>> = {
   BasketNotFound: "This basket no longer exists.",
   InvalidShares: "Enter a valid BasketToken amount.",
+  InvalidConversionPreset: "The conversion preset changed. Request a new quote.",
+  InvalidPackedAmounts:
+    "The basket requires a valid amount for each constituent. Review a new quote.",
   InsufficientSpendableBalance: "This wallet no longer has enough spendable BasketToken shares.",
   MaximumInputExceeded: "An underlying input moved above your selected slippage limit.",
   MinimumOutputNotMet: "An underlying output moved below your selected slippage limit.",
@@ -392,15 +401,24 @@ const basketErrorMessages: Readonly<Record<string, string>> = {
 function findHexData(error: unknown): Hex | null {
   if (!(error instanceof BaseError)) return null;
   const revert = error.walk(
-    (candidate) => candidate instanceof ContractFunctionRevertedError
-  ) as ContractFunctionRevertedError | null;
-  return revert?.raw ?? null;
+    (candidate) =>
+      candidate instanceof ContractFunctionRevertedError || candidate instanceof RawContractError
+  );
+  if (revert instanceof ContractFunctionRevertedError) return revert.raw ?? null;
+  if (revert instanceof RawContractError) {
+    return (typeof revert.data === "string" ? revert.data : revert.data?.data) ?? null;
+  }
+  return null;
 }
 
 export function describeBasketError(error: unknown): string {
   const data = findHexData(error);
   if (data) {
-    for (const abi of [staticsBasketErrorAbi, staticsBasketWalletTokenAbi]) {
+    for (const abi of [
+      staticsBasketErrorAbi,
+      staticsBasketWalletTokenAbi,
+      staticsBasketConversionErrorAbi,
+    ]) {
       try {
         const decoded = decodeErrorResult({ abi, data });
         const message =

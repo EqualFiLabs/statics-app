@@ -24,6 +24,13 @@ const token = (address: string, symbol: string) => ({
 const weth = token("0x0000000000000000000000000000000000000001", "WETH");
 const wbtc = token("0x0000000000000000000000000000000000000002", "WBTC");
 
+const leg = (token: typeof weth, amount: bigint, position = 0) => ({
+  token,
+  amount,
+  position,
+  impaired: false,
+});
+
 function entry(overrides: Partial<BasketRewardEntry> = {}): BasketRewardEntry {
   return {
     basketId: 1n,
@@ -34,10 +41,7 @@ function entry(overrides: Partial<BasketRewardEntry> = {}): BasketRewardEntry {
     eligibleShares: 85n,
     pendingShares: 15n,
     eligibleAt: 1_000n,
-    amounts: [
-      { token: weth, amount: 5n },
-      { token: wbtc, amount: 0n },
-    ],
+    amounts: [leg(weth, 5n), leg(wbtc, 0n, 1)],
     ...overrides,
   };
 }
@@ -48,10 +52,7 @@ describe("basket rewards", () => {
       entry(),
       entry({
         basketId: 2n,
-        amounts: [
-          { token: weth, amount: 7n },
-          { token: wbtc, amount: 3n },
-        ],
+        amounts: [leg(weth, 7n), leg(wbtc, 3n, 1)],
       }),
     ]);
 
@@ -65,8 +66,8 @@ describe("basket rewards", () => {
     // Reward asset lists are per basket, so two baskets can report different
     // assets in different orders. Summing positionally would cross the wires.
     const totals = totalRewardsByAsset([
-      entry({ amounts: [{ token: weth, amount: 4n }] }),
-      entry({ basketId: 2n, amounts: [{ token: wbtc, amount: 9n }] }),
+      entry({ amounts: [leg(weth, 4n)] }),
+      entry({ basketId: 2n, amounts: [leg(wbtc, 9n)] }),
     ]);
 
     expect(totals).toEqual([
@@ -76,7 +77,7 @@ describe("basket rewards", () => {
   });
 
   it("omits assets that have earned nothing", () => {
-    const totals = totalRewardsByAsset([entry({ amounts: [{ token: weth, amount: 0n }] })]);
+    const totals = totalRewardsByAsset([entry({ amounts: [leg(weth, 0n)] })]);
 
     expect(totals).toEqual([]);
   });
@@ -91,7 +92,7 @@ describe("basket rewards", () => {
       symbol: "ONE",
       token: weth,
       walletBalance: 0n,
-      constituents: [],
+      constituents: [{ token: wbtc, impaired: true }],
     } as unknown as BasketRecord;
     mocks.loadBasketCatalog.mockResolvedValue({
       baskets: [
@@ -129,7 +130,10 @@ describe("basket rewards", () => {
     expect(result.entries[0]).toMatchObject({
       basketId: 1n,
       walletShares: 0n,
-      amounts: [{ amount: 7n }],
+      amounts: [
+        { token: weth, amount: 7n, position: 0, impaired: false },
+        { token: wbtc, amount: 7n, position: 1, impaired: true },
+      ],
     });
     expect(result.entries[1]).toMatchObject({
       basketId: 2n,

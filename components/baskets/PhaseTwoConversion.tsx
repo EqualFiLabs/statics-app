@@ -6,17 +6,26 @@ import {
   quoteBasketConversion,
   staticsBasketWalletBalanceAbi,
   type BasketConversionQuote,
+  type BasketConversionRoute,
 } from "@statics-protocol/sdk/basket-conversion";
-import { encodeFunctionData, erc20Abi, formatUnits, getAddress, parseUnits } from "viem";
+import { buildRedeemCall, buildRedeemImpairedCall } from "@statics-protocol/sdk";
+import { BaseError, erc20Abi, formatUnits, getAddress, parseUnits, zeroHash } from "viem";
 import { usePublicClient } from "wagmi";
 
-import { describeBasketError, loadTokenMetadata, type TokenMetadata } from "@/lib/baskets/baskets";
+import {
+  describeBasketError,
+  loadTokenMetadata,
+  validateBasketSimulation,
+  type TokenMetadata,
+} from "@/lib/baskets/baskets";
 import {
   phaseTwoBasketAbi,
   phaseTwoExitAbi,
   reviewPhaseTwoMarket,
   verifyPhaseTwo,
   verifyPhaseTwoExit,
+  verifyPhaseTwoMarket,
+  verifyPhaseTwoPreset,
   type PhaseTwoManifest,
   type PhaseTwoMarket,
 } from "@/lib/baskets/phase-two";
@@ -46,6 +55,25 @@ function matchesAssets(actual: readonly string[], expected: readonly string[]) {
   );
 }
 
+function describeConversionError(error: unknown) {
+  if (error instanceof BaseError) {
+    const message = describeBasketError(error);
+    if (
+      message.endsWith("(InsufficientSpendableBalance)") ||
+      message.endsWith("(InvalidConversionPreset)")
+    ) {
+      return message;
+    }
+    return "The transaction could not execute at the reviewed terms. Request a new quote.";
+  }
+  if (error instanceof Error) {
+    if (error.message === "missing conversion preset routes")
+      return "The reviewed conversion preset is unavailable.";
+    return error.message;
+  }
+  return "The basket action could not be completed.";
+}
+
 export function PhaseTwoConversion() {
   const { active } = useDeployment();
   const wallet = useWalletState();
@@ -60,7 +88,7 @@ export function PhaseTwoConversion() {
           key={JSON.stringify([
             manifest.protocolCommit,
             manifest.chainId,
-            market.poolId,
+            market,
             wallet.address,
             wallet.chainId,
             wallet.isTargetChain,
@@ -88,7 +116,7 @@ function ConversionMarket({
   const [review, setReview] = useState<ConversionReview | null>(null);
   const [exit, setExit] = useState<{
     shares: bigint;
-    impaired: boolean;
+    impairedLegs: readonly boolean[];
     amounts: readonly bigint[];
     tokens: readonly TokenMetadata[];
   } | null>(null);
@@ -133,17 +161,12 @@ function ConversionMarket({
         wallet: payer,
         chainId: manifest.chainId,
         amount: `${formatUnits(shares, 18)} ${market.symbol}`,
-        sendTransaction: (request: Parameters<typeof wallet.sendEvmTransaction>[0]) => {
+        sendTransaction: async (request: Parameters<typeof wallet.sendEvmTransaction>[0]) => {
           if (!currentView.current)
             throw new Error("Review the transaction again for this wallet and network.");
           return wallet.sendEvmTransaction(request);
         },
-        describeError: (error: unknown) => {
-          const message = describeBasketError(error);
-          return message.endsWith("(InsufficientSpendableBalance)")
-            ? message
-            : "The transaction could not execute at the reviewed terms.";
-        },
+        describeError: describeConversionError,
       };
       const tokensAt = (blockNumber: bigint) =>
         Promise.all(
@@ -164,7 +187,11 @@ function ConversionMarket({
       if (action === "quote") {
         const reviewed = reviewPhaseTwoMarket(manifest, market, mode);
         const quote = await quoteBasketConversion(client, {
-          ...reviewed,
+          chainId: reviewed.chainId,
+          basketId: reviewed.basketId,
+          poolId: reviewed.poolId,
+          quote: reviewed.quote,
+          routes: reviewed.routes,
           diamond: manifest.diamond.address,
           quoter: manifest.quoter.address,
           payer,
@@ -178,8 +205,15 @@ function ConversionMarket({
         const spender =
           mode === "sell" && execution === "router" ? manifest.diamond.address : target;
         if (
+          quote.request.expectedPresetHash.toLowerCase() !==
+          reviewed.expectedPresetHash.toLowerCase()
+        )
+          throw new Error("The conversion preset differs from the reviewed release.");
+        if (
           getAddress(quote.transaction.to) !== getAddress(target) ||
           getAddress(quote.approval.spender) !== getAddress(spender) ||
+          getAddress(quote.approval.token) !==
+            getAddress(mode === "buy" ? market.quote : quote.basketToken) ||
           !matchesAssets(
             quote.constituents.map((item) => item.asset),
             market.assets
@@ -213,19 +247,18 @@ function ConversionMarket({
         if (!matchesAssets(basket.assets, market.assets))
           throw new Error("The basket constituents differ from the reviewed release.");
         await requireSpendable(basket.token, blockNumber);
-        const impaired = (
-          await Promise.all(
-            market.assets.map((asset) =>
-              client.readContract({
-                address: manifest.diamond.address,
-                abi: phaseTwoExitAbi,
-                functionName: "isBasketAssetImpaired",
-                args: [basketId, asset],
-                blockNumber,
-              })
-            )
+        const impairedLegs = await Promise.all(
+          market.assets.map((asset) =>
+            client.readContract({
+              address: manifest.diamond.address,
+              abi: phaseTwoExitAbi,
+              functionName: "isBasketAssetImpaired",
+              args: [basketId, asset],
+              blockNumber,
+            })
           )
-        ).some(Boolean);
+        );
+        const impaired = impairedLegs.some(Boolean);
         if (action === "review-exit") {
           const [amounts, tokens] = await Promise.all([
             client.readContract({
@@ -237,10 +270,19 @@ function ConversionMarket({
             }),
             tokensAt(blockNumber),
           ]);
-          setExit({ shares, impaired, amounts, tokens });
+          if (
+            amounts.length !== impairedLegs.length ||
+            amounts.some((raw, index) => (impairedLegs[index] ? raw !== 0n : raw <= 0n))
+          )
+            throw new Error("The redemption quote returned invalid underlying amounts.");
+          setExit({ shares, impairedLegs, amounts, tokens });
           return;
         }
-        if (!exit || exit.shares !== shares || exit.impaired !== impaired) {
+        if (
+          !exit ||
+          exit.shares !== shares ||
+          impairedLegs.some((value, index) => value !== exit.impairedLegs[index])
+        ) {
           setExit(null);
           throw new Error("Review the current redemption again.");
         }
@@ -249,11 +291,16 @@ function ConversionMarket({
           kind: "redeem-basket",
           label: impaired ? "Redeem healthy assets" : "Redeem constituents",
           to: manifest.diamond.address,
-          data: encodeFunctionData({
-            abi: phaseTwoExitAbi,
-            functionName: impaired ? "redeemImpaired" : "redeem",
-            args: [basketId, shares, payer, exit.amounts],
-          }),
+          data: impaired
+            ? buildRedeemImpairedCall(basketId, shares, payer, exit.amounts)
+            : buildRedeemCall(basketId, shares, payer, exit.amounts),
+          validateSimulation: (result) =>
+            void validateBasketSimulation(
+              impaired ? "redeemImpaired" : "redeem",
+              result,
+              impairedLegs.length,
+              impairedLegs
+            ),
         });
         reset();
         setMessage("Redemption confirmed.");
@@ -271,11 +318,41 @@ function ConversionMarket({
       }
       const { quote } = review;
       const block = await client.getBlock({ blockTag: "latest" });
-      await verifyPhaseTwo(client, manifest, block.number);
-      if (block.timestamp >= quote.request.deadline) {
-        reset();
-        throw new Error("The quote expired. Request a new quote.");
-      }
+      const verifyReviewedConversion = async (checkedBlock: typeof block) => {
+        try {
+          if (checkedBlock.timestamp >= quote.request.deadline)
+            throw new Error("The quote expired. Request a new quote.");
+          await Promise.all([
+            verifyPhaseTwo(client, manifest, checkedBlock.number),
+            verifyPhaseTwoMarket(
+              client,
+              manifest,
+              market,
+              quote.basketToken,
+              checkedBlock.number,
+              mode === "sell" && execution === "zap"
+            ),
+            verifyPhaseTwoPreset(
+              client,
+              manifest,
+              market.poolId,
+              mode,
+              quote.request.expectedPresetHash,
+              checkedBlock.number
+            ),
+          ]);
+        } catch (error) {
+          reset();
+          throw error;
+        }
+      };
+      await verifyReviewedConversion(block);
+      const sendReviewedConversion = async (
+        request: Parameters<typeof wallet.sendEvmTransaction>[0]
+      ) => {
+        await verifyReviewedConversion(await client.getBlock({ blockTag: "latest" }));
+        return common.sendTransaction(request);
+      };
       const { token, spender, requiredAllowance } = quote.approval;
       const readAllowance = (blockNumber: bigint) =>
         client.readContract({
@@ -314,6 +391,7 @@ function ConversionMarket({
         await executeProtocolTransaction({
           ...common,
           ...quote.approval.transaction,
+          sendTransaction: sendReviewedConversion,
           amount: approvalAmount,
           kind: mode === "buy" ? "approve-basket-asset" : "approve-basket-token",
           label: "Approve conversion spend",
@@ -341,6 +419,7 @@ function ConversionMarket({
       await executeProtocolTransaction({
         ...common,
         ...quote.transaction,
+        sendTransaction: sendReviewedConversion,
         kind: mode === "buy" ? "mint-basket" : "redeem-basket",
         label: mode === "buy" ? "Buy basket with USDG" : "Sell basket for USDG",
       }).catch((error: unknown) => {
@@ -355,9 +434,7 @@ function ConversionMarket({
           `You have ${formatUnits(error.spendable, 18)} spendable ${market.symbol} and ${formatUnits(error.locked, 18)} locked.`
         );
       } else {
-        setMessage(
-          error instanceof Error ? error.message : "The basket action could not be completed."
-        );
+        setMessage(describeConversionError(error));
       }
     } finally {
       setPending(false);
@@ -430,8 +507,17 @@ function ConversionMarket({
               Locked {formatUnits(review.quote.walletShares.locked, 18)} {market.symbol}.
             </p>
           )}
-          <details>
-            <summary>Constituent amounts and fees</summary>
+          <details className="basket-conversion-review">
+            <summary>Constituent amounts, fees and routes</summary>
+            <p>
+              {review.quote.request.expectedPresetHash === zeroHash ? (
+                "Reviewed inline routes."
+              ) : (
+                <>
+                  Committed preset <code>{review.quote.request.expectedPresetHash}</code>
+                </>
+              )}
+            </p>
             <ul>
               {review.quote.constituents.map((leg, index) => (
                 <li key={leg.asset}>
@@ -439,6 +525,7 @@ function ConversionMarket({
                   {formatAssetAmount(leg.feeAmount, review.tokens[index])} ·{" "}
                   {mode === "buy" ? "Max" : "Min"}{" "}
                   {formatUnits(leg.quoteLimit, review.quoteDecimals)} USDG
+                  <ConversionPath route={leg.route} mode={review.quote.mode} />
                 </li>
               ))}
             </ul>
@@ -459,19 +546,52 @@ function ConversionMarket({
       )}
       {exit && (
         <>
-          {exit.impaired && <p>Redeeming permanently forfeits backing in impaired assets.</p>}
+          {exit.impairedLegs.some(Boolean) && (
+            <p>Redeeming permanently forfeits backing in impaired assets.</p>
+          )}
           <ul>
             {exit.amounts.map((raw, index) => (
               <li key={market.assets[index]}>{formatAssetAmount(raw, exit.tokens[index])}</li>
             ))}
           </ul>
           <button type="button" disabled={pending} onClick={() => void run("exit")}>
-            {exit.impaired ? "Confirm forfeiture and redeem" : "Redeem constituents"}
+            {exit.impairedLegs.some(Boolean)
+              ? "Confirm forfeiture and redeem"
+              : "Redeem constituents"}
           </button>
         </>
       )}
       {pending && <p role="status">Checking transaction…</p>}
       {message && <p role="status">{message}</p>}
     </article>
+  );
+}
+
+function ConversionPath({ route, mode }: { route: BasketConversionRoute; mode: "buy" | "sell" }) {
+  if (route.pools.length === 0) return <div>Direct USDG leg (no swap).</div>;
+  const buying = mode === "buy";
+  const hops = route.pools.map((pool, index) => ({
+    pool,
+    data: route.hookData[index],
+    input: route.currencies[buying ? index : index + 1],
+    output: route.currencies[buying ? index + 1 : index],
+  }));
+  if (!buying) hops.reverse();
+  return (
+    <ol>
+      {hops.map(({ pool, data, input, output }, index) => (
+        <li key={index}>
+          <code>{input}</code> → <code>{output}</code>
+          {" · Fee "}
+          {pool.fee}
+          {" · Tick spacing "}
+          {pool.tickSpacing}
+          {" · Hook "}
+          <code>{pool.hooks}</code>
+          {" · Hook data "}
+          <code>{data}</code>
+        </li>
+      ))}
+    </ol>
   );
 }

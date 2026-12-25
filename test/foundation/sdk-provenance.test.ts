@@ -1,20 +1,27 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { decodeFunctionData, getAbiItem, toFunctionSelector } from "viem";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   staticsAbi as rootAbi,
+  staticsBasketErrorAbi as rootBasketErrors,
+  buildMintCall,
+  buildRedeemCall,
+  buildRedeemImpairedCall,
   basketTokenAbi as rootTokenAbi,
   type LoanSnapshot,
   type PositionPortfolioCounts,
 } from "@statics-protocol/sdk";
 import {
   staticsAbi as phaseOneAbi,
+  staticsBasketErrorAbi as phaseOneBasketErrors,
   basketTokenAbi as phaseOneTokenAbi,
   type LoanSnapshot as PhaseOneLoan,
   type PositionPortfolioCounts as PhaseOneCounts,
 } from "@statics-protocol/sdk/phase-one";
 import {
+  buildExtendCall,
   staticsBasketHolderRewardsAbi,
   staticsBasketWalletTokenAbi,
   staticsPositionPortfolioAbi,
@@ -43,6 +50,8 @@ describe("vendored Statics SDK", () => {
       sourceChecksums: Record<string, string>;
       extensionSourceChecksums?: Record<string, string>;
       checksums: Record<string, string>;
+      basketConversionSource: { repository: string; path: string; commit: string };
+      basketConversionSourceChecksums: Record<string, string>;
       basketWalletSource: { repository: string; path: string; commit: string };
       basketWalletSourceChecksums: Record<string, string>;
     };
@@ -63,13 +72,22 @@ describe("vendored Statics SDK", () => {
     expect(provenance.basketWalletSource).toEqual({
       repository: "https://github.com/EqualFiLabs/statics-sdk",
       path: ".",
-      commit: expect.stringMatching(/^[a-f0-9]{40}$/),
+      commit: "a441b3e48b2651426efe7ce38324539bf3bbbdb7",
     });
+    expect(provenance.basketConversionSource).toEqual(provenance.basketWalletSource);
+    expect(Object.keys(provenance.basketConversionSourceChecksums).sort()).toEqual([
+      "src/basket-conversion.ts",
+      "src/packed-basket-amounts.ts",
+    ]);
+    expect(provenance.basketConversionSourceChecksums["src/packed-basket-amounts.ts"]).toBe(
+      provenance.basketWalletSourceChecksums["src/packed-basket-amounts.ts"]
+    );
     expect(Object.keys(provenance.basketWalletSourceChecksums).sort()).toEqual([
       "package.json",
       "src/basket-conversion.ts",
       "src/basket-wallet.ts",
       "src/index.ts",
+      "src/packed-basket-amounts.ts",
     ]);
     expect(provenance.source).toEqual({
       repository: "https://github.com/EqualFiLabs/statics-sdk",
@@ -155,6 +173,8 @@ describe("vendored Statics SDK", () => {
         "basketIdsOfPosition",
         "loanIdsOfPosition",
         "borrowAndStakeLiquidity",
+        "claimBasketHolderReward",
+        "InvalidExtensionInputLength",
       ]) {
         expect(
           abi.some((item) => "name" in item && item.name === obsolete),
@@ -180,6 +200,51 @@ describe("vendored Statics SDK", () => {
     expectTypeOf<keyof PositionPortfolioCounts>().toEqualTypeOf<
       "globalRewardAssetCount" | "riskSeriesCount" | "morphoMarketCount"
     >();
+  });
+
+  it("adds the packed input error while retaining existing basket error surface differences", () => {
+    for (const abi of [rootBasketErrors, phaseOneBasketErrors]) {
+      expect(getAbiItem({ abi, name: "InvalidPackedAmounts" })).toEqual({
+        name: "InvalidPackedAmounts",
+        type: "error",
+        inputs: [],
+      });
+    }
+    expect(phaseOneBasketErrors).toContainEqual(
+      expect.objectContaining({ name: "InvalidPoolLaunchTickSpacing" })
+    );
+    expect(rootBasketErrors).not.toContainEqual(
+      expect.objectContaining({ name: "InvalidPoolLaunchTickSpacing" })
+    );
+  });
+
+  it("uses the reviewed selectors and preserves ordered packed amounts across basket and loan builders", () => {
+    const receiver = "0x0000000000000000000000000000000000000001";
+    const amounts = [0n, 256n, 1n];
+    const packed = "0x02000001000001";
+    for (const [name, selector, build] of [
+      ["mint", "0x5ca5933a", buildMintCall],
+      ["redeem", "0x32bc3464", buildRedeemCall],
+      ["redeemImpaired", "0x73e11373", buildRedeemImpairedCall],
+    ] as const) {
+      const data = build(7n, 11n, receiver, amounts);
+      expect(data.slice(0, 10)).toBe(selector);
+      for (const abi of [rootAbi, phaseOneAbi]) {
+        expect(toFunctionSelector(getAbiItem({ abi, name }))).toBe(selector);
+        expect(decodeFunctionData({ abi, data })).toEqual({
+          functionName: name,
+          args: [7n, 11n, receiver, packed],
+        });
+      }
+    }
+    const extension = buildExtendCall(7n, amounts);
+    expect(extension.slice(0, 10)).toBe("0x406c62bc");
+    expect(decodeFunctionData({ abi: staticsWalletCreditAbi, data: extension })).toEqual({
+      functionName: "extend",
+      args: [7n, packed],
+    });
+    const mint = buildMintCall(1n, 1n, receiver, Array<bigint>(16).fill(10n ** 18n));
+    expect((mint.length - 2) / 2).toBe(324);
   });
 
   it("installs from the repository-local vendor package", () => {

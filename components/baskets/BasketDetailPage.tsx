@@ -7,7 +7,13 @@ import { usePublicClient, useWalletClient } from "wagmi";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
-import { basketTokenAbi, buildMintCall, buildRedeemCall, staticsAbi } from "@statics-protocol/sdk";
+import {
+  basketTokenAbi,
+  buildMintCall,
+  buildRedeemCall,
+  buildRedeemImpairedCall,
+  staticsAbi,
+} from "@statics-protocol/sdk";
 
 import {
   basketStatusLabel,
@@ -274,6 +280,8 @@ function BasketDetailRuntime({
             throw new Error("The approval quote is incomplete.");
           }
           const required = maximumWithSlippage(quoted, slippageBps);
+          if (constituent.allowance === null)
+            throw new Error("The constituent allowance is unavailable.");
           if (constituent.allowance >= required) continue;
           await recordAndSend({
             kind: "approve-basket-asset",
@@ -322,7 +330,10 @@ function BasketDetailRuntime({
         mode === "mint" &&
         currentBasket.constituents.some(
           (constituent, index) =>
-            constituent.walletBalance < bounds[index] || constituent.allowance < bounds[index]
+            constituent.walletBalance === null ||
+            constituent.allowance === null ||
+            constituent.walletBalance < bounds[index] ||
+            constituent.allowance < bounds[index]
         )
       )
         throw new Error("The fresh quote requires another underlying approval.");
@@ -340,11 +351,7 @@ function BasketDetailRuntime({
         mode === "mint"
           ? buildMintCall(basketId, amount, wallet, bounds)
           : impaired
-            ? encodeFunctionData({
-                abi: phaseTwoExitAbi,
-                functionName: "redeemImpaired",
-                args: [basketId, amount, wallet, bounds],
-              })
+            ? buildRedeemImpairedCall(basketId, amount, wallet, bounds)
             : buildRedeemCall(basketId, amount, wallet, bounds);
       await recordAndSend({
         kind: mode === "mint" ? "mint-basket" : "redeem-basket",

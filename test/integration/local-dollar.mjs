@@ -51,7 +51,8 @@ import {
 import {
   buildBorrowCall,
   buildBorrowAndProvideLiquidityCall,
-  buildClaimBasketHolderRewardCall,
+  buildBasketHolderRewardMask,
+  buildClaimBasketHolderRewardsCall,
   buildClaimBasketHolderRewardForCall,
   buildExtendCall,
   buildFundBasketHolderRewardsCall,
@@ -1505,9 +1506,29 @@ try {
     balanceOf(holderAsset),
     holderReserve(),
   ]);
+  const holderConstituentIndex = configuredBasket.assets.findIndex(
+    (asset) => asset.toLowerCase() === holderAsset.toLowerCase()
+  );
+  assert.ok(holderConstituentIndex >= 0, "Holder reward asset must be a basket constituent.");
+  const holderPosition = holderConstituentIndex + 1;
+  const constituentCount = configuredBasket.assets.length;
   const holderClaim = await send(
     deployment.contracts.diamond,
-    buildClaimBasketHolderRewardCall(fixture.basketId, holderAsset)
+    buildClaimBasketHolderRewardsCall(
+      fixture.basketId,
+      buildBasketHolderRewardMask([holderPosition], constituentCount),
+      constituentCount
+    )
+  );
+  assert.deepEqual(
+    decodeFunctionResult({
+      abi: staticsBasketHolderRewardsAbi,
+      functionName: "claimBasketHolderRewards",
+      data: holderClaim.simulationData,
+    }),
+    Array.from({ length: constituentCount + 1 }, (_, position) =>
+      position === holderPosition ? walletCredit : 0n
+    )
   );
   const [holderPaid] = parseEventLogs({
     abi: staticsBasketHolderRewardsAbi,
@@ -1522,6 +1543,7 @@ try {
     strict: true,
   });
   assert.equal(holderPaid?.args.account.toLowerCase(), account.address.toLowerCase());
+  assert.equal(holderPaid.args.asset.toLowerCase(), holderAsset.toLowerCase());
   assert.equal(holderPaid.args.amount, walletCredit);
   assert.equal((await balanceOf(holderAsset)) - holderBalanceBefore, walletCredit);
   assert.equal(

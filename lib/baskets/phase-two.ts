@@ -1,5 +1,7 @@
 import {
+  hashBasketConversionRoutes,
   staticsBasketConversionAbi,
+  staticsBasketConversionHookAbi,
   type BasketConversionRoute,
   type V4PoolKey,
 } from "@statics-protocol/sdk/basket-conversion";
@@ -9,12 +11,13 @@ import {
   keccak256,
   parseAbi,
   toFunctionSelector,
+  zeroHash,
   type Address,
   type Hex,
   type PublicClient,
 } from "viem";
 
-import { staticsAbi } from "@statics-protocol/sdk";
+import { BasketStatus, staticsAbi, v4PoolId } from "@statics-protocol/sdk";
 
 export type PhaseTwoMarket = {
   basketId: string;
@@ -25,6 +28,7 @@ export type PhaseTwoMarket = {
   assets: readonly Address[];
   pools?: readonly (V4PoolKey | null)[];
   routes?: Partial<Record<"buy" | "sell", readonly BasketConversionRoute[]>>;
+  presetHashes?: Partial<Record<"buy" | "sell", Hex>>;
 };
 type ContractIdentity = { address: Address; runtimeCodeHash: Hex };
 
@@ -47,14 +51,18 @@ export type PhaseTwoManifest = {
 };
 
 const loupeAbi = parseAbi(["function facetAddress(bytes4) view returns (address)"]);
-export const phaseTwoBasketAbi = [getAbiItem({ abi: staticsAbi, name: "basket" })] as const;
-export const phaseTwoExitAbi = parseAbi([
-  "function isBasketAssetImpaired(uint256,address) view returns (bool)",
-  "function quoteRedeem(uint256,uint256) view returns (uint256[])",
-  "function quoteRedeemImpaired(uint256,uint256) view returns (uint256[])",
-  "function redeem(uint256,uint256,address,uint256[]) returns (uint256[])",
-  "function redeemImpaired(uint256,uint256,address,uint256[]) returns (uint256[])",
+const conversionStatusAbi = parseAbi([
+  "function protocolPoolSwapsBlocked(bytes32 poolId) view returns (bool)",
+  "function isBasketDistributor(uint256 basketId,address distributor) view returns (bool)",
 ]);
+export const phaseTwoBasketAbi = [getAbiItem({ abi: staticsAbi, name: "basket" })] as const;
+export const phaseTwoExitAbi = [
+  getAbiItem({ abi: staticsAbi, name: "isBasketAssetImpaired" }),
+  getAbiItem({ abi: staticsAbi, name: "quoteRedeem" }),
+  getAbiItem({ abi: staticsAbi, name: "quoteRedeemImpaired" }),
+  getAbiItem({ abi: staticsAbi, name: "redeem" }),
+  getAbiItem({ abi: staticsAbi, name: "redeemImpaired" }),
+] as const;
 
 async function phaseTwoBlock(
   client: PublicClient,
@@ -170,23 +178,114 @@ export function reviewPhaseTwoMarket(
 ) {
   if (getAddress(market.quote) !== getAddress(manifest.quote.address))
     throw new Error("Unknown quote asset.");
-  const routes =
-    market.routes?.[mode] ??
-    market.pools?.map((pool, index): BasketConversionRoute => {
-      const asset = market.assets[index];
-      if (!asset) throw new Error("A reviewed route has no matching basket asset.");
-      if (getAddress(asset) === getAddress(market.quote)) {
-        if (pool) throw new Error("USDG requires a zero-hop route.");
-        return { currencies: [asset], pools: [], hookData: [] };
-      }
-      if (!pool) throw new Error("A reviewed constituent route is missing.");
-      return { currencies: [market.quote, asset], pools: [pool], hookData: ["0x"] };
-    });
+  const expectedPresetHash = market.presetHashes?.[mode] ?? zeroHash;
+  if (!/^0x[0-9a-f]{64}$/i.test(expectedPresetHash))
+    throw new Error("The reviewed conversion preset hash is invalid.");
+  const usePreset = expectedPresetHash.toLowerCase() !== zeroHash;
+  const explicitRoutes = market.routes?.[mode];
+  if (market.presetHashes?.[mode] !== undefined && (!usePreset || explicitRoutes !== undefined))
+    throw new Error("Use one reviewed route source for this conversion direction.");
+  const routes = usePreset
+    ? undefined
+    : (explicitRoutes ??
+      market.pools?.map((pool, index): BasketConversionRoute => {
+        const asset = market.assets[index];
+        if (!asset) throw new Error("A reviewed route has no matching basket asset.");
+        if (getAddress(asset) === getAddress(market.quote)) {
+          if (pool) throw new Error("USDG requires a zero-hop route.");
+          return { currencies: [asset], pools: [], hookData: [] };
+        }
+        if (!pool) throw new Error("A reviewed constituent route is missing.");
+        return { currencies: [market.quote, asset], pools: [pool], hookData: ["0x"] };
+      }));
+  if (!usePreset && (!routes?.length || routes.length !== market.assets.length))
+    throw new Error("This conversion direction has no complete reviewed route.");
   return {
+    expectedPresetHash,
     chainId: manifest.chainId,
     basketId: BigInt(market.basketId),
     poolId: market.poolId,
     quote: market.quote,
     routes,
   };
+}
+
+export async function verifyPhaseTwoMarket(
+  client: PublicClient,
+  manifest: PhaseTwoManifest,
+  market: PhaseTwoMarket,
+  basketToken: Address,
+  blockNumber: bigint,
+  checkZapDistributor: boolean
+) {
+  const basketId = BigInt(market.basketId);
+  const [registered, basket, blocked, canDistribute] = await Promise.all([
+    client.readContract({
+      address: manifest.diamond.address,
+      abi: staticsBasketConversionAbi,
+      functionName: "basketConversionMarket",
+      args: [market.poolId],
+      blockNumber,
+    }),
+    client.readContract({
+      address: manifest.diamond.address,
+      abi: phaseTwoBasketAbi,
+      functionName: "basket",
+      args: [basketId],
+      blockNumber,
+    }),
+    client.readContract({
+      address: manifest.diamond.address,
+      abi: conversionStatusAbi,
+      functionName: "protocolPoolSwapsBlocked",
+      args: [market.poolId],
+      blockNumber,
+    }),
+    checkZapDistributor
+      ? client.readContract({
+          address: manifest.diamond.address,
+          abi: conversionStatusAbi,
+          functionName: "isBasketDistributor",
+          args: [basketId, manifest.zap.address],
+          blockNumber,
+        })
+      : true,
+  ]);
+  if (
+    !registered.active ||
+    blocked ||
+    !canDistribute ||
+    v4PoolId(registered.key) !== market.poolId.toLowerCase() ||
+    registered.basketId !== basketId ||
+    getAddress(registered.quote) !== getAddress(market.quote) ||
+    getAddress(registered.key.hooks) !== getAddress(manifest.hook.address) ||
+    getAddress(registered.basketToken) !== getAddress(basketToken) ||
+    getAddress(basket.token) !== getAddress(basketToken) ||
+    basket.status !== BasketStatus.Active ||
+    basket.assets.length !== market.assets.length ||
+    basket.assets.some((asset, index) => getAddress(asset) !== getAddress(market.assets[index]))
+  ) {
+    throw new Error("The conversion market differs from the reviewed release.");
+  }
+}
+
+export async function verifyPhaseTwoPreset(
+  client: PublicClient,
+  manifest: PhaseTwoManifest,
+  poolId: Hex,
+  mode: "buy" | "sell",
+  expectedPresetHash: Hex,
+  blockNumber: bigint
+) {
+  if (expectedPresetHash.toLowerCase() === zeroHash) return;
+  const routes = await client.readContract({
+    address: manifest.hook.address,
+    abi: staticsBasketConversionHookAbi,
+    functionName: "preset",
+    args: [poolId, mode === "buy"],
+    blockNumber,
+  });
+  if (!routes.length || hashBasketConversionRoutes(routes) !== expectedPresetHash.toLowerCase()) {
+    throw new Error("The conversion preset changed. Request a new quote.");
+  }
 }

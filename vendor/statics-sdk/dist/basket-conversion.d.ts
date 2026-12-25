@@ -9,8 +9,8 @@ export type BasketConversionRoute = Readonly<{
 export type BasketConversionRequest = Readonly<{
     deadline: bigint;
     limit: bigint;
-    routeLimits: readonly bigint[];
-    preset: boolean;
+    routeLimits: Hex;
+    expectedPresetHash: Hex;
     routes: readonly BasketConversionRoute[];
 }>;
 export type BasketConversionStep = Readonly<{
@@ -179,6 +179,15 @@ export declare const staticsBasketConversionAbi: readonly [{
         readonly indexed: true;
     }];
 }];
+export declare const staticsBasketConversionErrorAbi: readonly [{
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
+    readonly name: "InvalidConversionPreset";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}];
 export declare const staticsBasketConversionZapAbi: readonly [{
     readonly name: "buy";
     readonly type: "function";
@@ -193,6 +202,7 @@ export declare const staticsBasketConversionZapAbi: readonly [{
         readonly type: "address";
         readonly name: "receiver";
     }, {
+        readonly name: "r";
         readonly type: "tuple";
         readonly components: readonly [{
             readonly type: "uint256";
@@ -201,20 +211,41 @@ export declare const staticsBasketConversionZapAbi: readonly [{
             readonly type: "uint256";
             readonly name: "limit";
         }, {
-            readonly type: "uint256[]";
+            readonly type: "bytes";
             readonly name: "routeLimits";
         }, {
-            readonly type: "bool";
-            readonly name: "preset";
+            readonly type: "bytes32";
+            readonly name: "expectedPresetHash";
         }, {
-            readonly components: readonly [{
-                readonly type: "Error:";
-                readonly name: ["Error: Identifier \"Unbalanced parentheses. \"(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks\" has too many opening parentheses.\" cannot contain whitespace."];
-            }];
+            readonly name: "routes";
             readonly type: "tuple[]";
-            readonly name: ["Error: Identifier \"pools,bytes[] hookData)[] routes\" cannot contain whitespace."];
+            readonly components: readonly [{
+                readonly name: "currencies";
+                readonly type: "address[]";
+            }, {
+                readonly name: "pools";
+                readonly type: "tuple[]";
+                readonly components: readonly [{
+                    readonly type: "address";
+                    readonly name: "currency0";
+                }, {
+                    readonly type: "address";
+                    readonly name: "currency1";
+                }, {
+                    readonly type: "uint24";
+                    readonly name: "fee";
+                }, {
+                    readonly type: "int24";
+                    readonly name: "tickSpacing";
+                }, {
+                    readonly type: "address";
+                    readonly name: "hooks";
+                }];
+            }, {
+                readonly name: "hookData";
+                readonly type: "bytes[]";
+            }];
         }];
-        readonly name: "r";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256";
@@ -233,6 +264,7 @@ export declare const staticsBasketConversionZapAbi: readonly [{
         readonly type: "address";
         readonly name: "receiver";
     }, {
+        readonly name: "r";
         readonly type: "tuple";
         readonly components: readonly [{
             readonly type: "uint256";
@@ -241,26 +273,63 @@ export declare const staticsBasketConversionZapAbi: readonly [{
             readonly type: "uint256";
             readonly name: "limit";
         }, {
-            readonly type: "uint256[]";
+            readonly type: "bytes";
             readonly name: "routeLimits";
         }, {
-            readonly type: "bool";
-            readonly name: "preset";
+            readonly type: "bytes32";
+            readonly name: "expectedPresetHash";
         }, {
-            readonly components: readonly [{
-                readonly type: "Error:";
-                readonly name: ["Error: Identifier \"Unbalanced parentheses. \"(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks\" has too many opening parentheses.\" cannot contain whitespace."];
-            }];
+            readonly name: "routes";
             readonly type: "tuple[]";
-            readonly name: ["Error: Identifier \"pools,bytes[] hookData)[] routes\" cannot contain whitespace."];
+            readonly components: readonly [{
+                readonly name: "currencies";
+                readonly type: "address[]";
+            }, {
+                readonly name: "pools";
+                readonly type: "tuple[]";
+                readonly components: readonly [{
+                    readonly type: "address";
+                    readonly name: "currency0";
+                }, {
+                    readonly type: "address";
+                    readonly name: "currency1";
+                }, {
+                    readonly type: "uint24";
+                    readonly name: "fee";
+                }, {
+                    readonly type: "int24";
+                    readonly name: "tickSpacing";
+                }, {
+                    readonly type: "address";
+                    readonly name: "hooks";
+                }];
+            }, {
+                readonly name: "hookData";
+                readonly type: "bytes[]";
+            }];
         }];
-        readonly name: "r";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256";
     }];
+}, {
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
+    readonly name: "InvalidConversionPreset";
+    readonly type: "error";
+    readonly inputs: readonly [];
 }];
 export declare const staticsBasketConversionHookAbi: readonly [{
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
+    readonly name: "InvalidConversionPreset";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
     readonly name: "setPreset";
     readonly type: "function";
     readonly stateMutability: "nonpayable";
@@ -428,15 +497,22 @@ export declare const staticsBasketConversionRouterAbi: readonly [{
         readonly type: "int256";
         readonly name: "quoteDelta";
     }];
+}, {
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
 }];
 /** Bounds include existing basket charges and underlying swaps; no outer conversion fee is added. */
 export declare function validateBasketConversionRequest(r: BasketConversionRequest): void;
+/** Matches the hash emitted by BasketConversionPresetSet for a nonempty preset. */
+export declare function hashBasketConversionRoutes(paths: readonly BasketConversionRoute[]): Hex;
 /** Hook modes are exact basket output when buying and exact basket input when selling. */
 export declare function encodeBasketConversionRequest(r: BasketConversionRequest): Hex;
 export declare function buildBasketConversionZapCall(mode: "buy" | "sell", poolId: Hex, shares: bigint, receiver: Address, r: BasketConversionRequest): Hex;
 export declare function buildBasketConversionRouterCall(poolId: Hex, steps: readonly BasketConversionStep[], prefund: bigint, b: BasketConversionBounds): Hex;
 export declare function buildCreateBasketConversionMarketCall(basketId: bigint, quote: Address, maximumCreationFee: bigint, deadline: bigint): Hex;
 export declare function readBasketConversionMarket(client: PublicClient, diamond: Address, poolId: Hex): Promise<{
+    basketId: bigint;
     key: {
         tickSpacing: number;
         currency0: `0x${string}`;
@@ -444,7 +520,6 @@ export declare function readBasketConversionMarket(client: PublicClient, diamond
         fee: number;
         hooks: `0x${string}`;
     };
-    basketId: bigint;
     basketToken: `0x${string}`;
     quote: `0x${string}`;
     active: boolean;
@@ -464,6 +539,7 @@ export declare function simulateBasketConversionZap(client: PublicClient, zap: A
         readonly type: "address";
         readonly name: "receiver";
     }, {
+        readonly name: "r";
         readonly type: "tuple";
         readonly components: readonly [{
             readonly type: "uint256";
@@ -472,20 +548,41 @@ export declare function simulateBasketConversionZap(client: PublicClient, zap: A
             readonly type: "uint256";
             readonly name: "limit";
         }, {
-            readonly type: "uint256[]";
+            readonly type: "bytes";
             readonly name: "routeLimits";
         }, {
-            readonly type: "bool";
-            readonly name: "preset";
+            readonly type: "bytes32";
+            readonly name: "expectedPresetHash";
         }, {
-            readonly components: readonly [{
-                readonly type: "Error:";
-                readonly name: ["Error: Identifier \"Unbalanced parentheses. \"(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks\" has too many opening parentheses.\" cannot contain whitespace."];
-            }];
+            readonly name: "routes";
             readonly type: "tuple[]";
-            readonly name: ["Error: Identifier \"pools,bytes[] hookData)[] routes\" cannot contain whitespace."];
+            readonly components: readonly [{
+                readonly name: "currencies";
+                readonly type: "address[]";
+            }, {
+                readonly name: "pools";
+                readonly type: "tuple[]";
+                readonly components: readonly [{
+                    readonly type: "address";
+                    readonly name: "currency0";
+                }, {
+                    readonly type: "address";
+                    readonly name: "currency1";
+                }, {
+                    readonly type: "uint24";
+                    readonly name: "fee";
+                }, {
+                    readonly type: "int24";
+                    readonly name: "tickSpacing";
+                }, {
+                    readonly type: "address";
+                    readonly name: "hooks";
+                }];
+            }, {
+                readonly name: "hookData";
+                readonly type: "bytes[]";
+            }];
         }];
-        readonly name: "r";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256";
@@ -504,6 +601,7 @@ export declare function simulateBasketConversionZap(client: PublicClient, zap: A
         readonly type: "address";
         readonly name: "receiver";
     }, {
+        readonly name: "r";
         readonly type: "tuple";
         readonly components: readonly [{
             readonly type: "uint256";
@@ -512,29 +610,58 @@ export declare function simulateBasketConversionZap(client: PublicClient, zap: A
             readonly type: "uint256";
             readonly name: "limit";
         }, {
-            readonly type: "uint256[]";
+            readonly type: "bytes";
             readonly name: "routeLimits";
         }, {
-            readonly type: "bool";
-            readonly name: "preset";
+            readonly type: "bytes32";
+            readonly name: "expectedPresetHash";
         }, {
-            readonly components: readonly [{
-                readonly type: "Error:";
-                readonly name: ["Error: Identifier \"Unbalanced parentheses. \"(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks\" has too many opening parentheses.\" cannot contain whitespace."];
-            }];
+            readonly name: "routes";
             readonly type: "tuple[]";
-            readonly name: ["Error: Identifier \"pools,bytes[] hookData)[] routes\" cannot contain whitespace."];
+            readonly components: readonly [{
+                readonly name: "currencies";
+                readonly type: "address[]";
+            }, {
+                readonly name: "pools";
+                readonly type: "tuple[]";
+                readonly components: readonly [{
+                    readonly type: "address";
+                    readonly name: "currency0";
+                }, {
+                    readonly type: "address";
+                    readonly name: "currency1";
+                }, {
+                    readonly type: "uint24";
+                    readonly name: "fee";
+                }, {
+                    readonly type: "int24";
+                    readonly name: "tickSpacing";
+                }, {
+                    readonly type: "address";
+                    readonly name: "hooks";
+                }];
+            }, {
+                readonly name: "hookData";
+                readonly type: "bytes[]";
+            }];
         }];
-        readonly name: "r";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256";
     }];
+}, {
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
+    readonly name: "InvalidConversionPreset";
+    readonly type: "error";
+    readonly inputs: readonly [];
 }], "buy" | "sell", readonly [`0x${string}`, bigint, `0x${string}`, Readonly<{
     deadline: bigint;
     limit: bigint;
-    routeLimits: readonly bigint[];
-    preset: boolean;
+    routeLimits: Hex;
+    expectedPresetHash: Hex;
     routes: readonly BasketConversionRoute[];
 }>], import("viem").Chain | undefined, undefined, import("viem").Chain | undefined, `0x${string}`>>;
 export declare function simulateBasketConversionRouter(client: PublicClient, router: Address, payer: Address, poolId: Hex, steps: readonly BasketConversionStep[], prefund: bigint, b: BasketConversionBounds): Promise<import("viem").SimulateContractReturnType<readonly [{
@@ -607,6 +734,10 @@ export declare function simulateBasketConversionRouter(client: PublicClient, rou
         readonly type: "int256";
         readonly name: "quoteDelta";
     }];
+}, {
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
 }], "execute", readonly [`0x${string}`, readonly Readonly<{
     key: V4PoolKey;
     params: Readonly<{
@@ -623,6 +754,7 @@ export declare function simulateBasketConversionRouter(client: PublicClient, rou
 }>], import("viem").Chain | undefined, undefined, import("viem").Chain | undefined, `0x${string}`>>;
 /** Discover registered identities over an explicit block range; retired markets remain discoverable. */
 export declare function discoverBasketConversionMarkets(client: PublicClient, diamond: Address, fromBlock: bigint, toBlock: bigint, basketId?: bigint): Promise<{
+    basketId: bigint;
     key: {
         tickSpacing: number;
         currency0: `0x${string}`;
@@ -630,7 +762,6 @@ export declare function discoverBasketConversionMarkets(client: PublicClient, di
         fee: number;
         hooks: `0x${string}`;
     };
-    basketId: bigint;
     basketToken: `0x${string}`;
     quote: `0x${string}`;
     active: boolean;
@@ -699,17 +830,17 @@ type ConversionMarketIdentity = {
 };
 type ConversionMode = "buy" | "sell";
 export declare function quoteReviewedBasketConversion(client: PublicClient, diamond: Address, quoter: Address, reviewed: ReviewedBasketConversionMarket, mode: ConversionMode, shares: bigint, slippageBps: bigint): Promise<{
-    zap: `0x${string}`;
-    basketToken: `0x${string}`;
+    blockNumber: bigint;
     total: bigint;
     request: Readonly<{
         deadline: bigint;
         limit: bigint;
-        routeLimits: readonly bigint[];
-        preset: boolean;
+        routeLimits: Hex;
+        expectedPresetHash: Hex;
         routes: readonly BasketConversionRoute[];
     }>;
-    blockNumber: bigint;
+    zap: `0x${string}`;
+    basketToken: `0x${string}`;
 }>;
 export declare const staticsBasketWalletBalanceAbi: readonly [{
     readonly name: "lockedBalanceOf";
@@ -772,8 +903,8 @@ export declare function quoteBasketConversion(client: PublicClient, options: Bas
     request: Readonly<{
         deadline: bigint;
         limit: bigint;
-        routeLimits: readonly bigint[];
-        preset: boolean;
+        routeLimits: Hex;
+        expectedPresetHash: Hex;
         routes: readonly BasketConversionRoute[];
     }>;
     walletShares: {
@@ -795,10 +926,6 @@ export declare function quoteBasketConversion(client: PublicClient, options: Bas
         } | undefined;
     };
     constituents: {
-        asset: `0x${string}`;
-        baseAmount: bigint;
-        amount: bigint;
-        feeAmount: bigint;
         quoteAmount: bigint;
         quoteLimit: bigint;
         route: Readonly<{
@@ -806,6 +933,10 @@ export declare function quoteBasketConversion(client: PublicClient, options: Bas
             pools: readonly V4PoolKey[];
             hookData: readonly Hex[];
         }>;
+        asset: `0x${string}`;
+        baseAmount: bigint;
+        amount: bigint;
+        feeAmount: bigint;
     }[];
 }>;
 export type BasketConversionQuote = Awaited<ReturnType<typeof quoteBasketConversion>>;

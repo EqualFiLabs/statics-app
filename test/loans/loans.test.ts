@@ -141,6 +141,17 @@ describe("loan lifecycle state", () => {
     );
   });
 
+  it("explains invalid packed extension fees from revert data", () => {
+    const data = encodeErrorResult({
+      abi: staticsLendingErrorAbi,
+      errorName: "InvalidPackedAmounts",
+    });
+    const error = new ContractFunctionRevertedError({ abi: [], data, functionName: "extend" });
+    expect(describeLoanError(error)).toBe(
+      "The extension requires a valid amount for each principal asset. Review a new quote. (InvalidPackedAmounts)"
+    );
+  });
+
   it("accepts only the supported borrow destination hint", () => {
     expect(readBorrowDestination("liquidity")).toBe("liquidity");
     expect(readBorrowDestination(["wallet", "liquidity"])).toBe("wallet");

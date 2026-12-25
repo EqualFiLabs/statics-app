@@ -149,7 +149,7 @@ export function liquidityWalletBalances(
   const constituent = basket?.constituents.find(
     (candidate) => candidate.token.address === pool.asset.address
   );
-  if (!basket || !constituent) return null;
+  if (!basket || !constituent || constituent.walletBalance === null) return null;
   const balancesByAddress = new Map<Address, bigint>([
     [basket.token.address, basket.walletBalance],
     [constituent.token.address, constituent.walletBalance],

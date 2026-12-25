@@ -14,6 +14,12 @@ export type BasketRewardAmount = Readonly<{
   amount: bigint;
 }>;
 
+export type BasketRewardLeg = BasketRewardAmount &
+  Readonly<{
+    position: number;
+    impaired: boolean;
+  }>;
+
 export type BasketRewardEntry = Readonly<{
   basketId: bigint;
   basketName: string;
@@ -23,7 +29,7 @@ export type BasketRewardEntry = Readonly<{
   eligibleShares: bigint;
   pendingShares: bigint;
   eligibleAt: bigint;
-  amounts: readonly BasketRewardAmount[];
+  amounts: readonly BasketRewardLeg[];
 }>;
 
 export type BasketRewardSummary = Readonly<{
@@ -58,14 +64,12 @@ export async function loadBasketRewardEntry(
     }),
     Promise.all(
       [
-        ...new Map(
-          [basket.token, ...basket.constituents.map((asset) => asset.token)].map((token) => [
-            token.address,
-            token,
-          ])
-        ).values(),
-      ].map(async (token) => ({
+        { token: basket.token, impaired: false },
+        ...basket.constituents.map(({ token, impaired }) => ({ token, impaired })),
+      ].map(async ({ token, impaired }, position) => ({
         token,
+        position,
+        impaired,
         amount: await publicClient.readContract({
           address: deployment.contracts.diamond,
           abi: staticsBasketHolderRewardsAbi,

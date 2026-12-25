@@ -1877,8 +1877,8 @@ export declare const staticsAbi: readonly [{
         readonly type: "uint256";
         readonly name: "loanId";
     }, {
-        readonly type: "uint256[]";
-        readonly name: "grossAmountsIn";
+        readonly type: "bytes";
+        readonly name: "packedGrossAmountsIn";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256[]";
@@ -2343,19 +2343,26 @@ export declare const staticsAbi: readonly [{
         readonly type: "bool";
     }];
 }, {
-    readonly name: "claimBasketHolderReward";
+    readonly name: "claimBasketHolderRewards";
     readonly type: "function";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly type: "uint256";
         readonly name: "basketId";
     }, {
-        readonly type: "address";
-        readonly name: "asset";
+        readonly type: "uint32";
+        readonly name: "assetMask";
     }];
     readonly outputs: readonly [{
-        readonly type: "uint256";
+        readonly type: "uint256[]";
         readonly name: "paid";
+    }];
+}, {
+    readonly name: "InvalidBasketHolderRewardAssetMask";
+    readonly type: "error";
+    readonly inputs: readonly [{
+        readonly type: "uint32";
+        readonly name: "assetMask";
     }];
 }, {
     readonly name: "claimBasketHolderRewardFor";
@@ -3170,6 +3177,48 @@ export declare const staticsAbi: readonly [{
         readonly name: "token";
     }];
 }, {
+    readonly name: "mint";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "shares";
+    }, {
+        readonly type: "address";
+        readonly name: "receiver";
+    }, {
+        readonly type: "bytes";
+        readonly name: "packedMaxAmountsIn";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "amountsIn";
+    }];
+}, {
+    readonly name: "redeem";
+    readonly type: "function";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly type: "uint256";
+        readonly name: "basketId";
+    }, {
+        readonly type: "uint256";
+        readonly name: "shares";
+    }, {
+        readonly type: "address";
+        readonly name: "receiver";
+    }, {
+        readonly type: "bytes";
+        readonly name: "packedMinAmountsOut";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "uint256[]";
+        readonly name: "amountsOut";
+    }];
+}, {
     readonly name: "isBasketAssetImpaired";
     readonly type: "function";
     readonly stateMutability: "view";
@@ -3197,8 +3246,8 @@ export declare const staticsAbi: readonly [{
         readonly type: "address";
         readonly name: "receiver";
     }, {
-        readonly type: "uint256[]";
-        readonly name: "minAmountsOut";
+        readonly type: "bytes";
+        readonly name: "packedMinAmountsOut";
     }];
     readonly outputs: readonly [{
         readonly type: "uint256[]";
@@ -3351,48 +3400,6 @@ export declare const staticsAbi: readonly [{
     readonly outputs: readonly [{
         readonly type: "uint256";
         readonly name: "amount";
-    }];
-}, {
-    readonly name: "mint";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "maxAmountsIn";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "amountsIn";
-    }];
-}, {
-    readonly name: "redeem";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "minAmountsOut";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256[]";
-        readonly name: "amountsOut";
     }];
 }, {
     readonly name: "quoteMint";
@@ -8895,6 +8902,10 @@ export declare const basketTokenAbi: readonly [{
 }];
 export declare const staticsDollarTokenAbi: typeof basketTokenAbi;
 export declare const staticsBasketErrorAbi: readonly [{
+    readonly name: "InvalidPackedAmounts";
+    readonly type: "error";
+    readonly inputs: readonly [];
+}, {
     readonly name: "BasketNotFound";
     readonly type: "error";
     readonly inputs: readonly [{
@@ -11663,8 +11674,6 @@ export declare function buildQuoteV4ExactInputSingleCall(poolKey: V4PoolKey, zer
 export declare function v4PoolId(poolKey: V4PoolKey): Hex;
 export declare function buildV4ExactInputSingleSwap(request: V4ExactInputSingleRequest): SwapExecution;
 export declare function buildMintV4PositionCall(request: V4MintPositionRequest): Hex;
-export declare function buildMintCall(basketId: bigint, shares: bigint, receiver: Address, maxAmountsIn: readonly bigint[]): Hex;
-export declare function buildRedeemCall(basketId: bigint, shares: bigint, receiver: Address, minAmountsOut: readonly bigint[]): Hex;
 export declare function buildClaimRewardsCall(positionId: bigint, assets: readonly Address[], receiver: Address, minAmountsOut: readonly bigint[]): Hex;
 export declare function buildCreateAndStakeCall(amount: bigint, receiver: Address, rewardAssets: readonly Address[]): Hex;
 export declare function buildOptInRewardAssetsCall(positionId: bigint, assets: readonly Address[]): Hex;
@@ -11752,6 +11761,7 @@ export { staticsRangeGaugeAbi, staticsGaugeIncentivesAbi, buildSetNonSwapStakerS
 export type { LiquidityStatementMovement, RebalanceSettlement, RangeGaugeEventName, RangeGaugeEventArgs, GaugeIncentiveEventName, GaugeIncentiveEventArgs } from "./phase-one/index.js";
 export * from "./basket-wallet.js";
 export * from "./phase-one/range-gauges.js";
+export * from "./packed-basket-amounts.js";
 export declare function buildCreateBasketTransaction(params: CreateBasketParams, pools: readonly PoolLaunchParams[], maxAmountsIn: readonly bigint[], launchDeadline: bigint, creationFee: bigint, polActivationFee: bigint): PreparedTransaction;
 export declare function readBasketCreationConfigurationHash(client: PublicClient, diamond: Address, terms: BasketLaunchTerms, blockNumber?: bigint): Promise<`0x${string}`>;
 export declare function buildPrepareBasketTokenCall(terms: BasketLaunchTerms, tokenNonce: bigint): Hex;
@@ -11761,6 +11771,9 @@ export declare function buildContinueBasketLaunchTransaction(terms: BasketLaunch
 export declare const MIN_TICK_SPACING = 1;
 export declare const MAX_TICK_SPACING = 32767;
 export declare const MAX_STATIC_LP_FEE_PIPS = 999999;
+export declare function buildMintCall(basketId: bigint, shares: bigint, receiver: Address, maxAmountsIn: readonly bigint[]): Hex;
+export declare function buildRedeemCall(basketId: bigint, shares: bigint, receiver: Address, minAmountsOut: readonly bigint[]): Hex;
+export declare function buildRedeemImpairedCall(basketId: bigint, shares: bigint, receiver: Address, minAmountsOut: readonly bigint[]): Hex;
 export type PoolLaunchParams = {
     lpFee: number;
     tickSpacing: number;

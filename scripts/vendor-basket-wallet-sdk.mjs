@@ -23,7 +23,10 @@ function write(path, bytes) {
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sdk = await import(pathToFileURL(resolve(checkout, "dist/index.js")).href);
 const pkg = JSON.parse(installed("package.json"));
+const commit = git("rev-parse", "HEAD");
 const provenance = JSON.parse(installed("provenance.json"));
+if (provenance.basketConversionSource?.commit !== commit)
+  throw new Error("Sync the conversion and wallet SDK overlays from the same reviewed checkout.");
 const artifacts = new Map();
 const retired = new Set([
   "createAndDepositBasketCollateral",
@@ -51,6 +54,8 @@ const retired = new Set([
   "borrowAndStakeLiquidity",
   "BorrowedLiquidityStaked",
   "canAccrueBasketRewards",
+  "claimBasketHolderReward",
+  "InvalidExtensionInputLength",
 ]);
 const launch = [
   "createBasket",
@@ -77,7 +82,14 @@ const wallet = [
   ...sdk.staticsPositionPortfolioAbi,
 ];
 const canonical = sdk.staticsAbi.filter(({ name }) =>
-  [...launch, "registerMorphoMarket", "morphoMarket", "MorphoMarketRegistered"].includes(name)
+  [
+    ...launch,
+    "mint",
+    "redeem",
+    "registerMorphoMarket",
+    "morphoMarket",
+    "MorphoMarketRegistered",
+  ].includes(name)
 );
 const updates = [...wallet, ...canonical];
 const walletNames = new Set(updates.map(({ name }) => name));
@@ -135,6 +147,9 @@ const launchHelpers = [
 ];
 const copied = [
   ...launchHelpers,
+  "buildMintCall",
+  "buildRedeemCall",
+  "buildRedeemImpairedCall",
   "PoolLaunchParams",
   "BasketLaunchTerms",
   "LoanSnapshot",
@@ -158,6 +173,10 @@ const portfolio = declarationTuple(
 );
 const creditTypes = statements(source("dist/basket-wallet.d.ts"));
 const token = declarationTuple(creditTypes.get("staticsBasketWalletTokenAbi"));
+const packedError = sdk.staticsBasketErrorAbi.find(({ name }) => name === "InvalidPackedAmounts");
+const packedErrorType = declarationTuple(
+  sdkDeclarations.get("staticsBasketErrorAbi")
+).elements.find((item) => itemName(item) === packedError.name);
 const freshTypes = new Map([
   ...declarationTuple(sdkDeclarations.get("staticsAbi")).elements.map((item) => [
     itemName(item),
@@ -170,11 +189,13 @@ function publish(path, bytes) {
   provenance.checksums[path] = hash(bytes);
 }
 function patchAbiRuntime(name, text, phaseOne) {
-  if (name !== "staticsAbi" && name !== "basketTokenAbi") return undefined;
-  const items =
-    name === "staticsAbi"
-      ? updates.filter(({ name }) => !phaseOne || name !== "globalRewardAssetsOfPosition")
-      : sdk.staticsBasketWalletTokenAbi;
+  const itemsByAbi = {
+    staticsAbi: updates.filter(({ name }) => !phaseOne || name !== "globalRewardAssetsOfPosition"),
+    basketTokenAbi: sdk.staticsBasketWalletTokenAbi,
+    staticsBasketErrorAbi: [packedError],
+  };
+  if (!Object.hasOwn(itemsByAbi, name)) return undefined;
+  const items = itemsByAbi[name];
   const omit =
     name === "staticsAbi"
       ? new Set([...retired, ...walletNames])
@@ -187,10 +208,14 @@ function patchAbiRuntime(name, text, phaseOne) {
   return filtered.slice(0, firstAbiArray) + "\n" + signatures + filtered.slice(firstAbiArray);
 }
 function patchAbiTypes(name, statement) {
-  if (name !== "staticsAbi" && name !== "basketTokenAbi") return undefined;
+  const additionsByAbi = {
+    staticsAbi: updates.map(({ name }) => freshTypes.get(name)),
+    basketTokenAbi: token.elements,
+    staticsBasketErrorAbi: [packedErrorType],
+  };
+  if (!Object.hasOwn(additionsByAbi, name)) return undefined;
   const tuple = declarationTuple(statement);
-  const additions =
-    name === "staticsAbi" ? updates.map(({ name }) => freshTypes.get(name)) : token.elements;
+  const additions = additionsByAbi[name];
   if (additions.some((item) => item === undefined))
     throw new Error("Missing reviewed ABI declaration.");
   const omit = new Set([...retired, ...additions.map(itemName)]);
@@ -201,10 +226,17 @@ function patchAbiTypes(name, statement) {
 for (const prefix of ["dist/", "dist/phase-one/"]) {
   const walletPath = prefix === "dist/" ? "./basket-wallet.js" : "../basket-wallet.js";
   const gaugeExport = prefix === "dist/" ? 'export * from "./phase-one/range-gauges.js";\n' : "";
+  const packedPath =
+    prefix === "dist/" ? "./packed-basket-amounts.js" : "../packed-basket-amounts.js";
   const exposed = `export * from "${walletPath}";\n${gaugeExport}`;
+  const packedExport = `export * from "${packedPath}";\n`;
+  const packedImport = `import { packBasketAmounts } from "${packedPath}";\n`;
   for (const extension of ["js", "d.ts"]) {
     const path = prefix + "index." + extension;
-    const before = installed(path).replace(exposed, "");
+    const before = installed(path)
+      .replace(exposed, "")
+      .replace(packedExport, "")
+      .replace(packedImport, "");
     const compiled = extension === "js" ? statements(source("dist/index.js")) : sdkDeclarations;
     const existing = statements(before);
     const selected = copied.flatMap((name) => {
@@ -227,7 +259,17 @@ for (const prefix of ["dist/", "dist/phase-one/"]) {
             source("dist/index.d.ts").split("\n")[0]
           )
         : patched;
-    publish(path, withClientType.trimEnd() + "\n" + exposed + selected.join("\n") + "\n");
+    const importLine = extension === "js" ? packedImport : "";
+    publish(
+      path,
+      importLine +
+        withClientType.trimEnd() +
+        "\n" +
+        exposed +
+        packedExport +
+        selected.join("\n") +
+        "\n"
+    );
   }
 }
 
@@ -242,12 +284,16 @@ pkg.exports["./basket-wallet"] = {
 provenance.basketWalletSource = {
   repository: "https://github.com/EqualFiLabs/statics-sdk",
   path: ".",
-  commit: git("rev-parse", "HEAD"),
+  commit,
 };
 provenance.basketWalletSourceChecksums = Object.fromEntries(
-  ["package.json", "src/index.ts", "src/basket-wallet.ts", "src/basket-conversion.ts"].map(
-    (path) => [path, hash(source(path))]
-  )
+  [
+    "package.json",
+    "src/index.ts",
+    "src/basket-wallet.ts",
+    "src/basket-conversion.ts",
+    "src/packed-basket-amounts.ts",
+  ].map((path) => [path, hash(source(path))])
 );
 artifacts.set("package.json", JSON.stringify(pkg, null, 2) + "\n");
 artifacts.set("provenance.json", JSON.stringify(provenance, null, 2) + "\n");
