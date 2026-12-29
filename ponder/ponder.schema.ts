@@ -35,6 +35,24 @@ export const activeGenesisCredit = onchainTable(
   })
 );
 
+export const loanQuoteSettlement = onchainTable(
+  "loan_quote_settlement",
+  (table) => ({
+    key: table.text().primaryKey(),
+    deploymentId: table.text().notNull(),
+    loanId: table.bigint().notNull(),
+    operation: table.text().notNull(),
+    poolId: table.hex().notNull(),
+    account: table.hex().notNull(),
+    quote: table.hex().notNull(),
+    quoteAmount: table.bigint().notNull(),
+    transactionHash: table.hex().notNull(),
+    logIndex: table.integer().notNull(),
+    block: table.bigint().notNull(),
+  }),
+  (table) => ({ loan: index().on(table.deploymentId, table.loanId, table.block) })
+);
+
 export const v4Position = onchainTable(
   "v4_position",
   (table) => ({
