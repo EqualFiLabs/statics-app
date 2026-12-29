@@ -54,6 +54,9 @@ export const staticsBasketHolderRewardsAbi = parseAbi([
     "event BasketHolderRewardsFunded(uint256 indexed basketId, address indexed asset, address indexed funder, uint256 amount)",
     "event BasketHolderThirdPartyClaimsPreferenceSet(address indexed account, bool allowed)",
 ]);
+export const staticsBasketSettlementAbi = parseAbi([
+    "function canAccrueBasketCurrencyRewards(bytes32 poolId, address asset, uint256 amount) view returns (bool)",
+]);
 export const staticsBasketRewardLedgerAbi = parseAbi([
     "function basketToken() view returns (address)",
     "function canAccrueReserved(address asset, uint256 amount) view returns (bool)",

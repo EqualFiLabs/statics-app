@@ -27,6 +27,7 @@ vi.mock("ponder:schema", () =>
       "genesisNft",
       "genesisRewardClaim",
       "harvestedFee",
+      "loanQuoteSettlement",
       "marketCandle",
       "marketSwap",
       "gaugePeriod",
@@ -204,6 +205,55 @@ describe("wallet credit event handlers", () => {
     expect(rows.get("activeLoan:genesis:2")).toMatchObject({ borrower });
     await loanEvent("LoanRecovered", { loanId: 2n, borrower, caller: payer }, 103n);
     expect(rows.has("activeLoan:genesis:2")).toBe(false);
+  });
+
+  it("records actual quote settlement for each event while retaining the original loan lifecycle", async () => {
+    const borrower = `0x${"a".repeat(40)}`;
+    const payer = `0x${"b".repeat(40)}`;
+    const quote = `0x${"c".repeat(40)}`;
+    const loanId = 17n;
+    const loanKey = `activeLoan:genesis:${loanId}`;
+    const loanEvent = (name: string, args: object) =>
+      handlers.get(`Statics:${name}`)!({
+        event: { ...base, args, log: { ...base.log, logIndex: logIndex++ } },
+        context: { db, client: { readContract } },
+      });
+    const settlements = () => [...rows.values()].filter((row) => row.quote === quote);
+    readContract.mockResolvedValue(3_600n);
+
+    await loanEvent("LoanOriginated", { loanId, borrower, basketId: 7n, maturity: 20_000 });
+    await loanEvent("LoanBorrowedToQuote", { loanId, poolId, quote, borrower, quoteAmount: 21n });
+    expect(rows.get(loanKey)).toMatchObject({ maturity: 20_000n });
+
+    await loanEvent("LoanExtended", { loanId, maturity: 25_000 });
+    await loanEvent("LoanExtendedWithQuote", {
+      loanId,
+      poolId,
+      quote,
+      payer: borrower,
+      quoteAmount: 2n,
+    });
+    expect(rows.get(loanKey)).toMatchObject({ maturity: 25_000n });
+
+    await loanEvent("LoanRepaid", { loanId, borrower, payer });
+    await loanEvent("LoanRepaidWithQuote", { loanId, poolId, quote, payer, quoteAmount: 30n });
+    expect(rows.has(loanKey)).toBe(false);
+    expect(settlements()).toEqual(
+      [
+        { operation: "borrow", account: borrower, quoteAmount: 21n, logIndex: 1 },
+        { operation: "extend", account: borrower, quoteAmount: 2n, logIndex: 3 },
+        { operation: "repay", account: payer, quoteAmount: 30n, logIndex: 5 },
+      ].map((row) => ({
+        key: `genesis:${base.transaction.hash}:${row.logIndex}`,
+        deploymentId: "genesis",
+        loanId,
+        poolId,
+        quote,
+        transactionHash: base.transaction.hash,
+        block: base.block.number,
+        ...row,
+      }))
+    );
   });
 });
 

@@ -29,6 +29,7 @@ import {
   genesisNft,
   genesisRewardClaim,
   harvestedFee,
+  loanQuoteSettlement,
   marketCandle,
   marketSwap,
   gaugePeriod,
@@ -194,6 +195,35 @@ onStatics("Statics:LoanRepaid", async ({ event, context }) => {
 onStatics("Statics:LoanRecovered", async ({ event, context }) => {
   await context.db.delete(activeLoan, { key: entityKey(event.args.loanId) });
 });
+
+const creditSettlementOperations = {
+  "Statics:LoanBorrowedToQuote": "borrow",
+  "Statics:LoanRepaidWithQuote": "repay",
+  "Statics:LoanExtendedWithQuote": "extend",
+} as const;
+
+for (const name of Object.keys(creditSettlementOperations) as Array<
+  keyof typeof creditSettlementOperations
+>) {
+  onStatics(name, async ({ event, context }) => {
+    const { loanId, poolId, quote, quoteAmount } = event.args;
+    const transactionHash = event.transaction.hash;
+    const logIndex = event.log.logIndex;
+    await context.db.insert(loanQuoteSettlement).values({
+      key: eventKey(transactionHash, logIndex),
+      deploymentId,
+      loanId,
+      operation: creditSettlementOperations[name],
+      poolId,
+      account: "borrower" in event.args ? event.args.borrower : event.args.payer,
+      quote,
+      quoteAmount,
+      transactionHash,
+      logIndex,
+      block: event.block.number,
+    });
+  });
+}
 
 ponder.on("GenesisVault:GenesisCreditOpened", async ({ event, context }) => {
   const recoverableAt = await context.client.readContract({

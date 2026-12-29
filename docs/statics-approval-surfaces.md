@@ -10,6 +10,7 @@ from the verified deployment and live basket catalog.
 | Deposit BasketTokens                          | BasketToken                           | StaticsDiamond   | Maximum ERC-20 allowance                                          |
 | Mint into a position                          | Each basket underlying                | StaticsDiamond   | Maximum ERC-20 allowance                                          |
 | Repay or extend a basket loan                 | Each principal asset                  | StaticsDiamond   | Maximum ERC-20 allowance                                          |
+| Repay or extend a basket loan with USDG       | USDG                                  | Conversion zap   | ERC-20 allowance capped at the reviewed maximum spend             |
 | Stake STATICS                                 | STATICS                               | StaticsDiamond   | Maximum ERC-20 allowance                                          |
 | Increase staked v4 liquidity                  | Pool currencies                       | StaticsDiamond   | Maximum ERC-20 allowance                                          |
 | Deposit WETH to Dollar                        | WETH                                  | Dollar Gateway   | Maximum ERC-20 allowance                                          |
@@ -38,6 +39,10 @@ Across bridge approvals and general portal-swap approvals can be created on
 arbitrary origin networks for third-party venue contracts. They remain managed
 by those venue flows and wallet/explorer tooling; the Robinhood Statics Tools
 page does not claim to enumerate or revoke them.
+
+USDG credit approvals use the conversion zap from the reviewed Phase 2
+manifest. Users can revoke any remaining USDG allowance for that zap through
+their wallet or explorer after settlement.
 
 “Revoke all” submits one explicit wallet transaction for every active authority
 and stops on the first rejected or failed transaction. Already-confirmed

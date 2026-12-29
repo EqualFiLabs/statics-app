@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   decodeFunctionResult,
   encodeFunctionData,
@@ -28,6 +28,7 @@ import {
 import { AddressDisplay } from "@/components/protocol/AddressDisplay";
 import { AmountPercentageSlider } from "@/components/protocol/PercentageSlider";
 import { BorrowUtilizationSlider } from "@/components/loans/BorrowUtilizationSlider";
+import { CreditConversionControls } from "@/components/loans/CreditConversionControls";
 import {
   ProtocolSlippageControl,
   useProtocolSlippage,
@@ -71,11 +72,17 @@ import {
   executeProtocolTransaction,
 } from "@/lib/protocol/transactions";
 import { useWalletState } from "@/providers/wallet-context";
+import { useDeployment } from "@/providers/deployment-context";
 import { useAppLocale } from "@/i18n/client";
 import type { AppLocale } from "@/i18n/config";
 import { parseLocalizedUnits } from "@/lib/i18n/amounts";
 import { applyPercent } from "@/lib/protocol/ux";
 import { slippagePercentToBps } from "@/lib/portal/slippage";
+import {
+  findLoanCreditMarket,
+  verifyLoanCreditMarket,
+  type LoanCreditInput,
+} from "@/lib/loans/credit-conversion";
 
 function displayAmount(value: bigint, decimals: number): string {
   const [whole, fraction = ""] = formatUnits(value, decimals).split(".");
@@ -140,9 +147,23 @@ function LoansRuntime({
   const walletClient = useWalletClient();
   const protocolSlippage = useProtocolSlippage();
   const protocol = useProtocolSurface();
+  const { active } = useDeployment();
   const deploymentState = { status: "configured", deployment: protocol.deployment } as const;
   const wallet =
     walletState.status === "ready" && walletState.address ? getAddress(walletState.address) : null;
+  const creditAccountKey = JSON.stringify([
+    active.networkId,
+    wallet,
+    walletState.chainId,
+    protocol.deployment.contracts.diamond,
+  ]);
+  const currentCreditAccount = useRef<string | undefined>(creditAccountKey);
+  useLayoutEffect(() => {
+    currentCreditAccount.current = creditAccountKey;
+    return () => {
+      currentCreditAccount.current = undefined;
+    };
+  }, [creditAccountKey]);
   const [mode, setMode] = useState<LoanMode>("borrow");
   const [selectedLoanId, setSelectedLoanId] = useState("");
   const [loanIdInput, setLoanIdInput] = useState("");
@@ -160,13 +181,17 @@ function LoansRuntime({
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [verificationBlocked, setVerificationBlocked] = useState(false);
+  const [creditSelection, setCreditSelection] = useState<string>();
+  const [creditMessage, setCreditMessage] = useState<{ account: string; message: string }>();
 
   const catalog = useQuery({
     queryKey: [
       "loan-catalog",
+      deploymentState.deployment.chainId,
       deploymentState.status === "configured"
         ? deploymentState.deployment.protocolCommit
         : "unconfigured",
+      deploymentState.deployment.contracts.diamond,
       wallet,
       lookedUpLoanId?.toString(),
     ],
@@ -263,6 +288,70 @@ function LoansRuntime({
       ? requestedLoan
       : (defaultLoans.find((loan) => loan.loanId.toString() === selectedLoanId) ??
         (selectedLoanId ? undefined : defaultLoans[0]));
+
+  const creditBasket = mode === "borrow" ? basket : selectedLoan?.basket;
+  const creditInput: LoanCreditInput | undefined =
+    mode === "borrow"
+      ? { operation: mode, sharesIn: shares }
+      : selectedLoan &&
+          (mode === "repay" ||
+            (mode === "extend" && selectedLoan.walletOwned && selectedLoan.timeline === "active"))
+        ? { operation: mode, loanId: selectedLoan.loanId }
+        : undefined;
+  const creditMarket =
+    creditInput &&
+    findLoanCreditMarket(
+      active.phaseTwo,
+      deploymentState.deployment,
+      creditBasket?.basketId,
+      creditInput.operation
+    );
+  const creditMarketKey = [
+    creditMarket?.manifest,
+    creditMarket?.market.poolId,
+    creditBasket?.token.address,
+    creditInput?.operation,
+  ];
+  const creditRoute = useQuery({
+    queryKey: ["loan-credit-market", ...creditMarketKey],
+    enabled: Boolean(
+      protocol.available && wallet && walletState.isTargetChain && publicClient && creditMarket
+    ),
+    retry: false,
+    queryFn: async () => {
+      if (!publicClient || !creditMarket || !creditBasket || !creditInput) {
+        throw new Error("USDG credit is unavailable.");
+      }
+      const block = await publicClient.getBlock({ blockTag: "latest" });
+      await verifyLoanCreditMarket(
+        publicClient,
+        creditMarket,
+        creditBasket.token.address,
+        creditInput.operation,
+        block.number
+      );
+      return true;
+    },
+  });
+  const creditAvailable = Boolean(
+    protocol.available &&
+    !catalog.isError &&
+    creditMarket &&
+    creditRoute.isSuccess &&
+    wallet &&
+    walletState.isTargetChain &&
+    walletState.chainId === deploymentState.deployment.chainId
+  );
+  const creditKey = creditAvailable
+    ? JSON.stringify([
+        active.networkId,
+        wallet,
+        walletState.chainId,
+        ...creditMarketKey,
+        creditInput?.operation !== "borrow" ? creditInput?.loanId.toString() : null,
+      ])
+    : undefined;
+  const useUsdg = creditKey !== undefined && creditSelection === creditKey;
 
   const borrowQuote = useQuery({
     queryKey: [
@@ -429,6 +518,7 @@ function LoansRuntime({
 
   const clearInteractionError = () => {
     if (!verificationBlocked) setActionError(null);
+    setCreditMessage(undefined);
   };
 
   const updateMode = (nextMode: LoanMode) => {
@@ -650,7 +740,13 @@ function LoansRuntime({
   };
 
   const runAction = async () => {
-    if (!wallet || !publicClient || !walletClient.data || deploymentState.status !== "configured") {
+    if (
+      useUsdg ||
+      !wallet ||
+      !publicClient ||
+      !walletClient.data ||
+      deploymentState.status !== "configured"
+    ) {
       return;
     }
     if (verificationBlocked) {
@@ -1100,6 +1196,7 @@ function LoansRuntime({
           {actionError}
         </p>
       )}
+      {creditMessage?.account === creditAccountKey && <p role="status">{creditMessage.message}</p>}
 
       <div className="remaining-layout">
         <section className="remaining-list" aria-label="Current loans">
@@ -1109,6 +1206,7 @@ function LoansRuntime({
               <h3>Independent obligations</h3>
             </div>
           </div>
+
           {!isSurfaceReady(surfaceState) ? (
             <SurfaceEmptyState
               state={surfaceState}
@@ -1223,6 +1321,23 @@ function LoansRuntime({
             </form>
           )}
 
+          {mode !== "borrow" && creditAvailable && (
+            <label className="basket-field">
+              <span>{mode === "extend" ? "Pay extension fee with" : "Repay with"}</span>
+              <select
+                disabled={pending}
+                value={useUsdg ? "usdg" : "assets"}
+                onChange={(event) => {
+                  setCreditSelection(event.target.value === "usdg" ? creditKey : undefined);
+                  clearInteractionError();
+                }}
+              >
+                <option value="assets">Basket constituents</option>
+                <option value="usdg">USDG</option>
+              </select>
+            </label>
+          )}
+
           {mode === "borrow" ? (
             <BorrowFields
               catalog={catalog.data}
@@ -1232,7 +1347,9 @@ function LoansRuntime({
               wallet={wallet}
               chainId={deploymentState.deployment.chainId}
               quote={currentBorrowQuote}
-              destination={borrowDestination}
+              destination={useUsdg ? "usdg" : borrowDestination}
+              creditAvailable={creditAvailable}
+              pending={pending}
               liquidityAvailable={Boolean(deploymentState.deployment.liquidity)}
               liquidityPools={borrowPools}
               liquidityPlan={borrowLiquidityPlan}
@@ -1248,7 +1365,8 @@ function LoansRuntime({
                 clearInteractionError();
               }}
               onDestination={(value) => {
-                setBorrowDestination(value);
+                setCreditSelection(value === "usdg" ? creditKey : undefined);
+                if (value !== "usdg") setBorrowDestination(value);
                 clearInteractionError();
               }}
               onUtilization={setBorrowLiquidityUtilization}
@@ -1262,6 +1380,7 @@ function LoansRuntime({
             <LoanDetails
               loan={selectedLoan}
               mode={mode}
+              useUsdg={useUsdg}
               extensionQuote={currentExtensionQuote}
               recoveryQuote={currentRecoveryQuote}
               grossValues={grossValues}
@@ -1293,7 +1412,8 @@ function LoansRuntime({
               shares, and any caller payout are shown in the current quote.
             </p>
           )}
-          {mode === "extend" &&
+          {!useUsdg &&
+            mode === "extend" &&
             extensionAdvanced &&
             parsedGross &&
             currentExtensionQuote &&
@@ -1303,16 +1423,51 @@ function LoansRuntime({
                 not refunded.
               </p>
             )}
-          {action.reason && <p className="dollar-warning">{action.reason}</p>}
+          {!useUsdg && action.reason && <p className="dollar-warning">{action.reason}</p>}
 
-          <button
-            type="button"
-            className="dollar-submit"
-            onClick={primaryAction ?? undefined}
-            disabled={pending || primaryAction === null}
-          >
-            {pending ? "Confirming and verifying…" : primaryLabel}
-          </button>
+          {useUsdg &&
+          !verificationBlocked &&
+          creditMarket &&
+          creditBasket &&
+          creditInput &&
+          wallet &&
+          publicClient ? (
+            <CreditConversionControls
+              key={JSON.stringify([
+                creditKey,
+                mode === "borrow" ? shares.toString() : selectedLoan?.maturity.toString(),
+                protocolSlippage,
+              ])}
+              client={publicClient}
+              credit={creditMarket}
+              basket={creditBasket}
+              input={creditInput}
+              payer={wallet}
+              slippageBps={BigInt(slippagePercentToBps(protocolSlippage))}
+              sendTransaction={walletState.sendEvmTransaction}
+              onPending={setPending}
+              disabled={pending}
+              onVerified={async (message) => {
+                if (currentCreditAccount.current !== creditAccountKey) return;
+                setCreditMessage({ account: creditAccountKey, message });
+                await catalog.refetch();
+              }}
+              onUnverified={(error) => {
+                if (currentCreditAccount.current !== creditAccountKey) return;
+                setVerificationBlocked(true);
+                setActionError(error.message);
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="dollar-submit"
+              onClick={primaryAction ?? undefined}
+              disabled={pending || primaryAction === null}
+            >
+              {pending ? "Confirming and verifying…" : primaryLabel}
+            </button>
+          )}
         </section>
       </div>
     </>
@@ -1356,6 +1511,8 @@ function BorrowFields({
   chainId,
   quote,
   destination,
+  creditAvailable,
+  pending,
   liquidityAvailable,
   liquidityPools,
   liquidityPlan,
@@ -1376,7 +1533,9 @@ function BorrowFields({
   wallet: Address | null;
   chainId: number;
   quote: BorrowQuote | undefined;
-  destination: BorrowDestination;
+  destination: BorrowDestination | "usdg";
+  creditAvailable: boolean;
+  pending: boolean;
   liquidityAvailable: boolean;
   liquidityPools: readonly BorrowLiquidityPool[];
   liquidityPlan: BorrowLiquidityPlan | null;
@@ -1385,21 +1544,25 @@ function BorrowFields({
   weights: Readonly<Record<string, number>>;
   onBasket: (value: string) => void;
   onShares: (value: string) => void;
-  onDestination: (value: BorrowDestination) => void;
+  onDestination: (value: BorrowDestination | "usdg") => void;
   onUtilization: (value: number) => void;
   onAdvanced: (value: boolean) => void;
   onPoolWeight: (poolId: string, value: number) => void;
 }) {
   const basket = catalog?.baskets.find((item) => item.basketId.toString() === basketId);
+  const destinationLabel = useId();
   return (
     <>
       <label className="basket-field">
-        <span>Receive borrowed liquidity</span>
+        <span id={destinationLabel}>Receive borrowed liquidity</span>
         <select
+          aria-labelledby={destinationLabel}
           value={destination}
-          onChange={(event) => onDestination(event.target.value as BorrowDestination)}
+          disabled={pending}
+          onChange={(event) => onDestination(event.target.value as BorrowDestination | "usdg")}
         >
           <option value="wallet">In my wallet</option>
+          {creditAvailable && <option value="usdg">As USDG</option>}
           {liquidityAvailable && (
             <option value="liquidity">As canonical Uniswap v4 liquidity</option>
           )}
@@ -1407,7 +1570,9 @@ function BorrowFields({
         <small>
           {destination === "wallet"
             ? "Receive every borrowed underlying directly in your wallet."
-            : "Atomically pair the borrowed underlyings with newly minted basket shares and receive one LP NFT per underlying."}
+            : destination === "usdg"
+              ? "Convert the borrowed assets to USDG in one transaction."
+              : "Atomically pair the borrowed underlyings with newly minted basket shares and receive one LP NFT per underlying."}
         </small>
       </label>
       <div className="remaining-form-grid">
@@ -1458,7 +1623,13 @@ function BorrowFields({
           )}
         </label>
         <div className="basket-field">
-          <span>{destination === "wallet" ? "Principal receiver" : "LP recipient"}</span>
+          <span>
+            {destination === "liquidity"
+              ? "LP recipient"
+              : destination === "usdg"
+                ? "Proceeds recipient"
+                : "Principal receiver"}
+          </span>
           {wallet ? (
             <AddressDisplay address={wallet} chainId={chainId} label="Current wallet" />
           ) : (
@@ -1541,35 +1712,37 @@ function BorrowFields({
           </div>
         </>
       )}
-      <dl className="remaining-quote">
-        <div>
-          <dt>Origination fee</dt>
-          <dd>
-            {quote && basket
-              ? `${displayAmount(quote.feeShares, basket.token.decimals)} ${basket.symbol}`
-              : "Current quote required"}
-          </dd>
-        </div>
-        <div>
-          <dt>Locked collateral</dt>
-          <dd>
-            {quote && basket
-              ? `${displayAmount(quote.collateralShares, basket.token.decimals)} ${basket.symbol}`
-              : "Current quote required"}
-          </dd>
-        </div>
-        <div>
-          <dt>Maturity</dt>
-          <dd>
-            {basket ? `${Math.round(basket.loanDuration / 86_400)} days after confirmation` : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>Recovery</dt>
-          <dd>Strictly 1 hour after maturity</dd>
-        </div>
-      </dl>
-      {quote && basket && (
+      {destination !== "usdg" && (
+        <dl className="remaining-quote">
+          <div>
+            <dt>Origination fee</dt>
+            <dd>
+              {quote && basket
+                ? `${displayAmount(quote.feeShares, basket.token.decimals)} ${basket.symbol}`
+                : "Current quote required"}
+            </dd>
+          </div>
+          <div>
+            <dt>Locked collateral</dt>
+            <dd>
+              {quote && basket
+                ? `${displayAmount(quote.collateralShares, basket.token.decimals)} ${basket.symbol}`
+                : "Current quote required"}
+            </dd>
+          </div>
+          <div>
+            <dt>Maturity</dt>
+            <dd>
+              {basket ? `${Math.round(basket.loanDuration / 86_400)} days after confirmation` : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt>Recovery</dt>
+            <dd>Strictly 1 hour after maturity</dd>
+          </div>
+        </dl>
+      )}
+      {destination !== "usdg" && quote && basket && (
         <div className="principal-vector" aria-label="Borrow principal vector">
           <div>
             <span>You receive</span>
@@ -1601,6 +1774,7 @@ function BorrowFields({
 function LoanDetails({
   loan,
   mode,
+  useUsdg,
   extensionQuote,
   recoveryQuote,
   grossValues,
@@ -1613,6 +1787,7 @@ function LoanDetails({
 }: {
   loan: LoanRecord;
   mode: Exclude<LoanMode, "borrow">;
+  useUsdg: boolean;
   extensionQuote: ExtensionQuote | undefined;
   recoveryQuote: RecoveryQuote | undefined;
   grossValues: readonly string[];
@@ -1675,50 +1850,52 @@ function LoanDetails({
           <dd>{displayAmount(loan.feeShares, loan.basket.token.decimals)} shares</dd>
         </div>
       </dl>
-      <div className="principal-vector" aria-label="Loan principal vector">
-        <div>
-          <span>{mode === "extend" ? "Extension cost" : "You repay"}</span>
-          <small>{mode === "extend" ? "Exact current quote" : "Exact repayment amounts"}</small>
+      {!useUsdg && (
+        <div className="principal-vector" aria-label="Loan principal vector">
+          <div>
+            <span>{mode === "extend" ? "Extension cost" : "You repay"}</span>
+            <small>{mode === "extend" ? "Exact current quote" : "Exact repayment amounts"}</small>
+          </div>
+          <ul>
+            {loan.assets.map((asset, index) => (
+              <li key={asset.token.address}>
+                <span>{asset.token.symbol}</span>
+                {mode === "extend" && advanced ? (
+                  <label>
+                    <span className="sr-only">Gross {asset.token.symbol} amount</span>
+                    <input
+                      inputMode="decimal"
+                      value={grossValues[index] ?? ""}
+                      onChange={(event) => onGross(index, event.target.value)}
+                    />
+                  </label>
+                ) : mode === "extend" && extensionQuote ? (
+                  <strong>
+                    {displayAmount(extensionQuote.requiredFees[index] ?? 0n, asset.token.decimals)}
+                  </strong>
+                ) : (
+                  <strong>
+                    {asset.token.metadataAvailable
+                      ? displayAmount(asset.principal, asset.token.decimals)
+                      : asset.principal.toString()}
+                  </strong>
+                )}
+                {mode === "repay" && asset.repaymentAmount < asset.principal && (
+                  <small>Impaired asset · no payment required</small>
+                )}
+                {mode === "extend" && extensionQuote && (
+                  <small>
+                    Required{" "}
+                    {displayAmount(extensionQuote.requiredFees[index] ?? 0n, asset.token.decimals)}{" "}
+                    · no refund above quote
+                  </small>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
-        <ul>
-          {loan.assets.map((asset, index) => (
-            <li key={asset.token.address}>
-              <span>{asset.token.symbol}</span>
-              {mode === "extend" && advanced ? (
-                <label>
-                  <span className="sr-only">Gross {asset.token.symbol} amount</span>
-                  <input
-                    inputMode="decimal"
-                    value={grossValues[index] ?? ""}
-                    onChange={(event) => onGross(index, event.target.value)}
-                  />
-                </label>
-              ) : mode === "extend" && extensionQuote ? (
-                <strong>
-                  {displayAmount(extensionQuote.requiredFees[index] ?? 0n, asset.token.decimals)}
-                </strong>
-              ) : (
-                <strong>
-                  {asset.token.metadataAvailable
-                    ? displayAmount(asset.principal, asset.token.decimals)
-                    : asset.principal.toString()}
-                </strong>
-              )}
-              {mode === "repay" && asset.repaymentAmount < asset.principal && (
-                <small>Impaired asset · no payment required</small>
-              )}
-              {mode === "extend" && extensionQuote && (
-                <small>
-                  Required{" "}
-                  {displayAmount(extensionQuote.requiredFees[index] ?? 0n, asset.token.decimals)} ·
-                  no refund above quote
-                </small>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
-      {mode === "extend" && (
+      )}
+      {!useUsdg && mode === "extend" && (
         <details className="liquidity-position-diagnostics">
           <summary>Advanced fee-on-transfer funding</summary>
           <p>

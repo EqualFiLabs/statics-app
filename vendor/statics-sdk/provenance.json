@@ -36,8 +36,8 @@
     "dist/index.d.ts": "e2d0bd7fab3d31f6ff4e0190e74e94673ae4db705d4ee90e393cf2f0b50b5e38",
     "dist/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/genesis-credit.d.ts": "ffef22c37b79e975da48093ce8e572db6bcdd5d8f0b34617f4fbc6cfbd60a779",
-    "dist/generated/robinhoodChain.js": "69b5dbcb88d4f77e435c2ceaa7176ab51b727065dc12eb44200748922b48afec",
-    "dist/generated/robinhoodChain.d.ts": "f6a12b08c2b8cd85c769583f8ffcc632719c75d638803c17a83f51bcc2984337",
+    "dist/generated/robinhoodChain.js": "f05e5f68b331281284294bd0f89f35de26f754263b7c6977431a31cb1a91febe",
+    "dist/generated/robinhoodChain.d.ts": "975b4c05da5601c27172d2868cd91612d08570494cb7d664a802a42559c0c1c1",
     "dist/phase-one/index.js": "328236023038fc06f82b3addbf304c962b0e9c4963230b44e3202231ecc6cd44",
     "dist/phase-one/index.d.ts": "5e178a65cc5233444c9272d52cd112a4fde389bf06082c4490ebdfaa453f15c1",
     "dist/phase-one/gauge-incentives.js": "d19b73ed0a39cd0cfbd10139494b93edd37262b169fec1e6aea4b98ccb7fe22e",
@@ -58,12 +58,16 @@
     "dist/phase-one/genesis-credit.js": "9b9be92463d34e6f18354c96064ad2f43365078945a13e9df0df7c8dd852e42d",
     "dist/phase-one/position-market.d.ts": "ab065ee9363338f6c41a6bb13b703dc963e216e63d899e42f93bc5addecb1008",
     "dist/phase-one/position-market.js": "617404121aeb2abd7ebda24436dc033788dc9643819376d5060fd3ed5d40f706",
-    "dist/basket-conversion.js": "c3193b2359f3a738028109feea1b4d9f0e130b4424607cfee2dd7577f0c6433f",
-    "dist/basket-conversion.d.ts": "0aa15d4e428905d1dfbae3574cd16680d0660332e4dc65f787c985089db25f2b",
-    "dist/basket-wallet.js": "8c1060536ded778e64fb0aaca2364efba2da62e6526724dede68fa351ffbaf00",
-    "dist/basket-wallet.d.ts": "f47eb1ac4764405e4ece5c24292a7d57a768aaedaedc4c2bbedb22df1557b124",
+    "dist/basket-conversion.js": "8f89a8b375b9d667a668a11f16aa7a4c2c8380eabb77405c9af5e6dd05ef42b7",
+    "dist/basket-conversion.d.ts": "acd60be2780d19d56000a468571ae9a169e7fdf1b705afbd169e10a31513403a",
+    "dist/basket-wallet.js": "db816bf8fc8cd2644ce07c8da531296c9cad0bee9209a64ee2a1510b14ed01f2",
+    "dist/basket-wallet.d.ts": "5572c135d3e4d2d54ae087844e4c7c717377a1bac355693efd7f439e62a97b51",
     "dist/packed-basket-amounts.js": "3a58bc8cc99f0516cbea0037376c861b2ff7e2a0913ab28545b8d20a56ca44d7",
-    "dist/packed-basket-amounts.d.ts": "679f250fc22a7b8461a0fdd616b80e939421ebe584970a8a89bec72be59d26da"
+    "dist/packed-basket-amounts.d.ts": "679f250fc22a7b8461a0fdd616b80e939421ebe584970a8a89bec72be59d26da",
+    "dist/basket-conversion-shared.js": "ae2aa3601d7af232251768f7a0db85cc8f649bb8beebccbb9083f592e41be249",
+    "dist/basket-conversion-shared.d.ts": "6ccf337ed6277a64e979aba116f95e4e13da45a5436cd6c291fcd9114ffa0294",
+    "dist/basket-credit-conversion.js": "52e63989c6235e0fb0bbdc8d9bced23d38606d3bb7f251dddceda6315fb67b18",
+    "dist/basket-credit-conversion.d.ts": "a82af590212eb06b65dc1f1dbf6d25be7e50afd39f0ec5242f2bfb6fb6d6b081"
   },
   "batchRewardsSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
@@ -99,22 +103,25 @@
   "basketConversionSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
     "path": ".",
-    "commit": "a441b3e48b2651426efe7ce38324539bf3bbbdb7"
+    "commit": "2b4b88c6a1a8a4341a38f40d958c327d18da381b"
   },
   "basketConversionSourceChecksums": {
-    "src/basket-conversion.ts": "49375c36dd612bc9f40a89e3df49a1b64b756df25ba3feab19e016b31f230ef8",
+    "src/basket-conversion.ts": "fe0986b32dfba63ed0ee5be0fdd6209d9897df977361737602a84b97aa64133b",
+    "src/basket-conversion-shared.ts": "15eb92e42ac60876cf293b62b6b46c506d9a68065bf3f164502ecdc7c6c66588",
+    "src/basket-credit-conversion.ts": "2c1addd17557972aae035476d805ead5e8483c1bf2161fcdcffb92fd2accd6c4",
+    "src/generated/robinhoodChain.ts": "35644b351a31de097d8c1c4b0b0b85e4e88691ad9b8a0f508c553bd424e745eb",
     "src/packed-basket-amounts.ts": "f2d0ba1468636017ffa7bac269a7745cbb8e49d23b156e5b537d01f83e005510"
   },
   "basketWalletSource": {
     "repository": "https://github.com/EqualFiLabs/statics-sdk",
     "path": ".",
-    "commit": "a441b3e48b2651426efe7ce38324539bf3bbbdb7"
+    "commit": "2b4b88c6a1a8a4341a38f40d958c327d18da381b"
   },
   "basketWalletSourceChecksums": {
-    "package.json": "476bfd73a42096fcbf154315d2f001d5ef591896f85c831cca7716cd0ed686f3",
-    "src/index.ts": "adc4ddf212d2c0f7107dd8691c5b58230fc046d2d90d360aeee3e09c9023e961",
-    "src/basket-wallet.ts": "23357f78b1d02f9b26c27b1fd86c2d33fa1132528713072e044ce112fd551104",
-    "src/basket-conversion.ts": "49375c36dd612bc9f40a89e3df49a1b64b756df25ba3feab19e016b31f230ef8",
+    "package.json": "eec030150b5033ae57c0a5a9cee11c46788da91f12e8871a3d85d86eb524e9a3",
+    "src/index.ts": "6316485a478b82ac834630f27cb49891128b6e63b207e4f61976345fdbd08cff",
+    "src/basket-wallet.ts": "2a5551de276fda452d5e060a13c7f45338cc9f8e9c31556e48fab6e2a6e819cb",
+    "src/basket-conversion.ts": "fe0986b32dfba63ed0ee5be0fdd6209d9897df977361737602a84b97aa64133b",
     "src/packed-basket-amounts.ts": "f2d0ba1468636017ffa7bac269a7745cbb8e49d23b156e5b537d01f83e005510"
   }
 }

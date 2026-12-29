@@ -124,3 +124,25 @@ For local fork testing, provide the same manifest shape in
 `NEXT_PUBLIC_STATICS_LOCAL_PHASE_TWO_MANIFEST` with the app set to development
 and the network set to Anvil. The browser checks the deployed configuration and
 selector routes before quoting or submitting transactions.
+
+### USDG credit
+
+The Loans page enables USDG credit only for a full protocol deployment with
+the same chain and Diamond as the reviewed Phase 2 manifest. After deployment
+verification and borrow, repay and extension smoke tests, add the optional
+`creditFacet` contract identity with its address and runtime code hash. Each
+credit-enabled basket needs one reviewed market entry. Borrow uses its sell
+routes, and repayment and extension use its buy routes. The browser verifies
+the three credit selectors, the active market, the conversion contracts and
+the route preset when present.
+
+Borrow converts the principal to USDG and records the debt in basket
+constituents. Any payer can settle the entire loan in USDG, with collateral
+returned to the borrower. Only the borrower can pay the extension fees before
+the loan matures. Users review the exact minimum receipt or maximum spend and
+the expiry before signing. Trading fees and price impact are included in the
+swap estimate. Direct repayment remains available when conversion is blocked.
+
+Ponder stores the actual quote token and settlement amount in
+`loan_quote_settlement` by deployment ID and loan ID. The existing credit
+events remain the source of the active loan lifecycle.

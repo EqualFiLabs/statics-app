@@ -21,6 +21,12 @@ const checksum = (bytes) => createHash("sha256").update(bytes).digest("hex");
 for (const file of [
   "dist/basket-conversion.js",
   "dist/basket-conversion.d.ts",
+  "dist/basket-conversion-shared.js",
+  "dist/basket-conversion-shared.d.ts",
+  "dist/basket-credit-conversion.js",
+  "dist/basket-credit-conversion.d.ts",
+  "dist/generated/robinhoodChain.js",
+  "dist/generated/robinhoodChain.d.ts",
   "dist/packed-basket-amounts.js",
   "dist/packed-basket-amounts.d.ts",
 ]) {
@@ -32,16 +38,23 @@ pkg.exports["./basket-conversion"] = {
   types: "./dist/basket-conversion.d.ts",
   import: "./dist/basket-conversion.js",
 };
+pkg.exports["./basket-credit-conversion"] = {
+  types: "./dist/basket-credit-conversion.d.ts",
+  import: "./dist/basket-credit-conversion.js",
+};
 provenance.basketConversionSource = {
   repository: "https://github.com/EqualFiLabs/statics-sdk",
   path: ".",
   commit: git("rev-parse", "HEAD"),
 };
-provenance.basketConversionSourceChecksums = {
-  "src/basket-conversion.ts": checksum(readFileSync(resolve(sdk, "src/basket-conversion.ts"))),
-  "src/packed-basket-amounts.ts": checksum(
-    readFileSync(resolve(sdk, "src/packed-basket-amounts.ts"))
-  ),
-};
+provenance.basketConversionSourceChecksums = Object.fromEntries(
+  [
+    "src/basket-conversion.ts",
+    "src/basket-conversion-shared.ts",
+    "src/basket-credit-conversion.ts",
+    "src/generated/robinhoodChain.ts",
+    "src/packed-basket-amounts.ts",
+  ].map((file) => [file, checksum(readFileSync(resolve(sdk, file)))])
+);
 writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + "\n");
 writeFileSync(provenancePath, JSON.stringify(provenance, null, 2) + "\n");

@@ -11,6 +11,7 @@ import {
 } from "@statics-protocol/sdk";
 
 import { staticsWalletCreditAbi } from "@statics-protocol/sdk/basket-wallet";
+import { staticsBasketCreditConversionAbi } from "@statics-protocol/sdk/basket-credit-conversion";
 import { staticsGenesisCreditAbi } from "@statics-protocol/sdk/genesis-credit";
 import {
   staticsAbi as phaseOneStaticsAbi,
@@ -121,6 +122,7 @@ export default createConfig({
               item.name === "GenesisActivationReset")
         ),
         ...staticsWalletCreditAbi,
+        ...staticsBasketCreditConversionAbi.filter((item) => item.type === "event"),
         ...basketConversionEventsAbi,
       ]),
       address: staticsAddress ?? zeroAddress,

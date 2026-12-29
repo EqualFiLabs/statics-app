@@ -1,18 +1,8 @@
 import { type Address, type Hex, type PublicClient } from "viem";
 import type { V4PoolKey } from "./index.js";
+import { type BasketConversionRequest, type BasketConversionRoute, type ConversionMarketIdentity, type ConversionMode } from "./basket-conversion-shared.js";
+export { encodeBasketConversionRequest, hashBasketConversionRoutes, staticsBasketConversionAbi, staticsBasketWalletBalanceAbi, validateBasketConversionRequest, type BasketConversionRequest, type BasketConversionRoute, } from "./basket-conversion-shared.js";
 export type { V4PoolKey };
-export type BasketConversionRoute = Readonly<{
-    currencies: readonly Address[];
-    pools: readonly V4PoolKey[];
-    hookData: readonly Hex[];
-}>;
-export type BasketConversionRequest = Readonly<{
-    deadline: bigint;
-    limit: bigint;
-    routeLimits: Hex;
-    expectedPresetHash: Hex;
-    routes: readonly BasketConversionRoute[];
-}>;
 export type BasketConversionStep = Readonly<{
     key: V4PoolKey;
     params: Readonly<{
@@ -28,157 +18,6 @@ export type BasketConversionBounds = Readonly<{
     minBasketOut: bigint;
     deadline: bigint;
 }>;
-export declare const staticsBasketConversionAbi: readonly [{
-    readonly name: "basketConversionConfiguration";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "address";
-            readonly name: "hook";
-        }, {
-            readonly type: "address";
-            readonly name: "zap";
-        }, {
-            readonly type: "address";
-            readonly name: "router";
-        }, {
-            readonly type: "address";
-            readonly name: "poolManager";
-        }];
-    }];
-}, {
-    readonly name: "basketConversionMarket";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly type: "tuple";
-            readonly components: readonly [{
-                readonly type: "address";
-                readonly name: "currency0";
-            }, {
-                readonly type: "address";
-                readonly name: "currency1";
-            }, {
-                readonly type: "uint24";
-                readonly name: "fee";
-            }, {
-                readonly type: "int24";
-                readonly name: "tickSpacing";
-            }, {
-                readonly type: "address";
-                readonly name: "hooks";
-            }];
-            readonly name: "key";
-        }, {
-            readonly type: "uint256";
-            readonly name: "basketId";
-        }, {
-            readonly type: "address";
-            readonly name: "basketToken";
-        }, {
-            readonly type: "address";
-            readonly name: "quote";
-        }, {
-            readonly type: "bool";
-            readonly name: "active";
-        }];
-    }];
-}, {
-    readonly name: "createBasketConversionMarket";
-    readonly type: "function";
-    readonly stateMutability: "payable";
-    readonly inputs: readonly [{
-        readonly type: "uint256";
-        readonly name: "basketId";
-    }, {
-        readonly type: "address";
-        readonly name: "quote";
-    }, {
-        readonly type: "uint256";
-        readonly name: "maximumCreationFee";
-    }, {
-        readonly type: "uint256";
-        readonly name: "deadline";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "bytes32";
-    }];
-}, {
-    readonly name: "decommissionBasketConversionMarket";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "mintBasketConversion";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-    }, {
-        readonly type: "uint256";
-        readonly name: "shares";
-    }, {
-        readonly type: "address";
-        readonly name: "receiver";
-    }, {
-        readonly type: "uint256[]";
-        readonly name: "expected";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "prefundBasketConversion";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-    }, {
-        readonly type: "address";
-        readonly name: "payer";
-    }, {
-        readonly type: "uint256";
-        readonly name: "amount";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "BasketConversionMarketCreated";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-        readonly indexed: true;
-    }, {
-        readonly type: "uint256";
-        readonly name: "basketId";
-        readonly indexed: true;
-    }, {
-        readonly type: "address";
-        readonly name: "quote";
-        readonly indexed: true;
-    }];
-}, {
-    readonly name: "BasketConversionMarketDecommissioned";
-    readonly type: "event";
-    readonly inputs: readonly [{
-        readonly type: "bytes32";
-        readonly name: "poolId";
-        readonly indexed: true;
-    }];
-}];
 export declare const staticsBasketConversionErrorAbi: readonly [{
     readonly name: "InvalidPackedAmounts";
     readonly type: "error";
@@ -502,24 +341,18 @@ export declare const staticsBasketConversionRouterAbi: readonly [{
     readonly type: "error";
     readonly inputs: readonly [];
 }];
-/** Bounds include existing basket charges and underlying swaps; no outer conversion fee is added. */
-export declare function validateBasketConversionRequest(r: BasketConversionRequest): void;
-/** Matches the hash emitted by BasketConversionPresetSet for a nonempty preset. */
-export declare function hashBasketConversionRoutes(paths: readonly BasketConversionRoute[]): Hex;
-/** Hook modes are exact basket output when buying and exact basket input when selling. */
-export declare function encodeBasketConversionRequest(r: BasketConversionRequest): Hex;
 export declare function buildBasketConversionZapCall(mode: "buy" | "sell", poolId: Hex, shares: bigint, receiver: Address, r: BasketConversionRequest): Hex;
 export declare function buildBasketConversionRouterCall(poolId: Hex, steps: readonly BasketConversionStep[], prefund: bigint, b: BasketConversionBounds): Hex;
 export declare function buildCreateBasketConversionMarketCall(basketId: bigint, quote: Address, maximumCreationFee: bigint, deadline: bigint): Hex;
 export declare function readBasketConversionMarket(client: PublicClient, diamond: Address, poolId: Hex): Promise<{
-    basketId: bigint;
     key: {
-        tickSpacing: number;
         currency0: `0x${string}`;
         currency1: `0x${string}`;
         fee: number;
+        tickSpacing: number;
         hooks: `0x${string}`;
     };
+    basketId: bigint;
     basketToken: `0x${string}`;
     quote: `0x${string}`;
     active: boolean;
@@ -754,14 +587,14 @@ export declare function simulateBasketConversionRouter(client: PublicClient, rou
 }>], import("viem").Chain | undefined, undefined, import("viem").Chain | undefined, `0x${string}`>>;
 /** Discover registered identities over an explicit block range; retired markets remain discoverable. */
 export declare function discoverBasketConversionMarkets(client: PublicClient, diamond: Address, fromBlock: bigint, toBlock: bigint, basketId?: bigint): Promise<{
-    basketId: bigint;
     key: {
-        tickSpacing: number;
         currency0: `0x${string}`;
         currency1: `0x${string}`;
         fee: number;
+        tickSpacing: number;
         hooks: `0x${string}`;
     };
+    basketId: bigint;
     basketToken: `0x${string}`;
     quote: `0x${string}`;
     active: boolean;
@@ -822,13 +655,6 @@ export type ReviewedBasketConversionMarket = Readonly<{
     /** A direct quote/constituent pool at each index, or null for the quote asset itself. */
     pools: readonly (V4PoolKey | null)[];
 }>;
-type ConversionMarketIdentity = {
-    chainId: number;
-    poolId: Hex;
-    quote: Address;
-    basketId?: bigint;
-};
-type ConversionMode = "buy" | "sell";
 export declare function quoteReviewedBasketConversion(client: PublicClient, diamond: Address, quoter: Address, reviewed: ReviewedBasketConversionMarket, mode: ConversionMode, shares: bigint, slippageBps: bigint): Promise<{
     blockNumber: bigint;
     total: bigint;
@@ -842,29 +668,6 @@ export declare function quoteReviewedBasketConversion(client: PublicClient, diam
     zap: `0x${string}`;
     basketToken: `0x${string}`;
 }>;
-export declare const staticsBasketWalletBalanceAbi: readonly [{
-    readonly name: "lockedBalanceOf";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "address";
-        readonly name: "wallet";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-    }];
-}, {
-    readonly name: "spendableBalanceOf";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly type: "address";
-        readonly name: "wallet";
-    }];
-    readonly outputs: readonly [{
-        readonly type: "uint256";
-    }];
-}];
 export type BasketConversionQuoteOptions = Readonly<ConversionMarketIdentity & {
     diamond: Address;
     quoter: Address;
