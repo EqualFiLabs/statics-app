@@ -72,11 +72,14 @@ describe("vendored Statics SDK", () => {
     expect(provenance.basketWalletSource).toEqual({
       repository: "https://github.com/EqualFiLabs/statics-sdk",
       path: ".",
-      commit: "a441b3e48b2651426efe7ce38324539bf3bbbdb7",
+      commit: "2b4b88c6a1a8a4341a38f40d958c327d18da381b",
     });
     expect(provenance.basketConversionSource).toEqual(provenance.basketWalletSource);
     expect(Object.keys(provenance.basketConversionSourceChecksums).sort()).toEqual([
+      "src/basket-conversion-shared.ts",
       "src/basket-conversion.ts",
+      "src/basket-credit-conversion.ts",
+      "src/generated/robinhoodChain.ts",
       "src/packed-basket-amounts.ts",
     ]);
     expect(provenance.basketConversionSourceChecksums["src/packed-basket-amounts.ts"]).toBe(

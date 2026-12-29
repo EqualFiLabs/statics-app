@@ -757,6 +757,24 @@ export declare const staticsBasketHolderRewardsAbi: readonly [{
         readonly name: "allowed";
     }];
 }];
+export declare const staticsBasketSettlementAbi: readonly [{
+    readonly name: "canAccrueBasketCurrencyRewards";
+    readonly type: "function";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly type: "bytes32";
+        readonly name: "poolId";
+    }, {
+        readonly type: "address";
+        readonly name: "asset";
+    }, {
+        readonly type: "uint256";
+        readonly name: "amount";
+    }];
+    readonly outputs: readonly [{
+        readonly type: "bool";
+    }];
+}];
 export declare const staticsBasketRewardLedgerAbi: readonly [{
     readonly name: "basketToken";
     readonly type: "function";
