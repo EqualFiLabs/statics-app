@@ -268,7 +268,7 @@ describe("loan lifecycle state", () => {
     ).toMatchObject({ kind: "blocked", label: "Extension unavailable" });
   });
 
-  it("combines borrower discovery, public recovery, and direct loan lookup", async () => {
+  it("loads loans with an impaired constituent whose token reads are unavailable", async () => {
     mocks.loadBasketCatalog.mockResolvedValue({ baskets: [basket], warning: null });
     mocks.loadRecoverableLoanIds.mockResolvedValue([3n]);
 
@@ -276,7 +276,17 @@ describe("loan lifecycle state", () => {
       eventName === "LoanOriginated" ? [{ args: { loanId: 1n } }] : []
     );
     const readContract = vi.fn(
-      async ({ functionName, args }: { functionName: string; args?: readonly unknown[] }) => {
+      async ({
+        functionName,
+        args,
+        address,
+      }: {
+        functionName: string;
+        args?: readonly unknown[];
+        address: Address;
+      }) => {
+        if (address.toLowerCase() === secondAsset.toLowerCase())
+          throw new Error("Impaired token read failed");
         if (functionName === "recoveryGracePeriod") return 3_600n;
         if (functionName === "loan") {
           const loanId = args?.[0] as bigint;
@@ -288,7 +298,7 @@ describe("loan lifecycle state", () => {
             penaltyShares: 5n,
             feeShares: 1n,
             maturity: loanId === 3n ? 1_000n : 6_000n,
-            assets: [asset, secondAsset],
+            assets: [asset, secondAsset.toLowerCase()],
             principals: [75n, 65n],
           };
         }
@@ -316,6 +326,15 @@ describe("loan lifecycle state", () => {
     expect(catalog.publicRecoverableLoans.map((loan) => loan.loanId)).toEqual([3n]);
     expect(catalog.ownedLoans[0]?.assets.map((item) => item.repaymentAmount)).toEqual([75n, 0n]);
     expect(catalog.requestedLoan).toMatchObject({ loanId: 2n, borrower, walletOwned: false });
+    expect(catalog.requestedLoan?.assets).toMatchObject([
+      { principal: 75n, repaymentAmount: 75n, walletBalance: 100n, allowance: 50n },
+      { principal: 65n, repaymentAmount: 0n, walletBalance: 0n, allowance: 0n },
+    ]);
+    expect(
+      readContract.mock.calls.some(
+        ([request]) => request.address.toLowerCase() === secondAsset.toLowerCase()
+      )
+    ).toBe(false);
     expect(getContractEvents).toHaveBeenCalledWith(
       expect.objectContaining({
         address: diamond,

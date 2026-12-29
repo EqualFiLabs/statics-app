@@ -5,6 +5,7 @@ import {
   type BasketConversionRoute,
   type V4PoolKey,
 } from "@statics-protocol/sdk/basket-conversion";
+import { staticsBasketCreditConversionAbi } from "@statics-protocol/sdk/basket-credit-conversion";
 import {
   getAbiItem,
   getAddress,
@@ -39,6 +40,7 @@ export type PhaseTwoManifest = {
   diamond: ContractIdentity;
   deploymentBlock: string;
   conversionFacet: ContractIdentity;
+  creditFacet?: ContractIdentity;
   redemptionFacet: ContractIdentity;
   basketViewFacet: ContractIdentity;
   hook: ContractIdentity;
@@ -171,6 +173,33 @@ export async function verifyPhaseTwo(
   }
 }
 
+export async function verifyPhaseTwoCredit(
+  client: PublicClient,
+  manifest: PhaseTwoManifest,
+  blockNumber: bigint
+) {
+  const facet = manifest.creditFacet;
+  if (!facet) throw new Error("USDG credit is unavailable on this deployment.");
+  await verifyPhaseTwo(client, manifest, blockNumber);
+  await verifyRuntime(client, [facet], blockNumber);
+  const installed = await Promise.all(
+    staticsBasketCreditConversionAbi
+      .filter((item) => item.type === "function")
+      .map((item) =>
+        client.readContract({
+          address: manifest.diamond.address,
+          abi: loupeAbi,
+          functionName: "facetAddress",
+          args: [toFunctionSelector(item)],
+          blockNumber,
+        })
+      )
+  );
+  if (installed.some((address) => getAddress(address) !== getAddress(facet.address))) {
+    throw new Error("USDG credit selectors differ from the reviewed release.");
+  }
+}
+
 export function reviewPhaseTwoMarket(
   manifest: PhaseTwoManifest,
   market: PhaseTwoMarket,
@@ -216,7 +245,8 @@ export async function verifyPhaseTwoMarket(
   market: PhaseTwoMarket,
   basketToken: Address,
   blockNumber: bigint,
-  checkZapDistributor: boolean
+  checkZapDistributor: boolean,
+  allowRestrictedRepayment = false
 ) {
   const basketId = BigInt(market.basketId);
   const [registered, basket, blocked, canDistribute] = await Promise.all([
@@ -251,6 +281,10 @@ export async function verifyPhaseTwoMarket(
         })
       : true,
   ]);
+  const permittedStatus =
+    basket.status === BasketStatus.Active ||
+    (allowRestrictedRepayment &&
+      (basket.status === BasketStatus.Quarantined || basket.status === BasketStatus.ExitOnly));
   if (
     !registered.active ||
     blocked ||
@@ -261,7 +295,7 @@ export async function verifyPhaseTwoMarket(
     getAddress(registered.key.hooks) !== getAddress(manifest.hook.address) ||
     getAddress(registered.basketToken) !== getAddress(basketToken) ||
     getAddress(basket.token) !== getAddress(basketToken) ||
-    basket.status !== BasketStatus.Active ||
+    !permittedStatus ||
     basket.assets.length !== market.assets.length ||
     basket.assets.some((asset, index) => getAddress(asset) !== getAddress(market.assets[index]))
   ) {

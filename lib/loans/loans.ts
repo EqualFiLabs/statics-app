@@ -1,8 +1,10 @@
 import {
   BaseError,
   ContractFunctionRevertedError,
+  RawContractError,
   decodeErrorResult,
   getAddress,
+  isAddressEqual,
   type Address,
   type Hex,
   type PublicClient,
@@ -22,6 +24,7 @@ import {
   staticsBasketWalletTokenAbi,
   staticsWalletCreditAbi,
 } from "@statics-protocol/sdk/basket-wallet";
+import { staticsBasketCreditConversionErrorAbi } from "@statics-protocol/sdk/basket-credit-conversion";
 
 import {
   loadBasketCatalog,
@@ -168,7 +171,17 @@ async function loadLoanRecord(
 
   const assets = await Promise.all(
     snapshot.assets.map(async (address, index): Promise<LoanAsset> => {
-      const known = basket.constituents.find((item) => item.token.address === address);
+      const known = basket.constituents.find((item) => isAddressEqual(item.token.address, address));
+      const principal = snapshot.principals[index];
+      if (known?.impaired) {
+        return {
+          token: known.token,
+          principal,
+          repaymentAmount: 0n,
+          walletBalance: 0n,
+          allowance: 0n,
+        };
+      }
       const [token, walletBalance, allowance] = await Promise.all([
         known
           ? Promise.resolve(known.token)
@@ -190,8 +203,8 @@ async function loadLoanRecord(
       ]);
       return {
         token,
-        principal: snapshot.principals[index] ?? 0n,
-        repaymentAmount: known?.impaired ? 0n : snapshot.principals[index],
+        principal,
+        repaymentAmount: principal,
         walletBalance,
         allowance,
       };
@@ -531,14 +544,25 @@ const loanErrorMessages: Readonly<Record<string, string>> = {
     "The extension requires a valid amount for each principal asset. Review a new quote.",
   ERC20InsufficientBalance: "The wallet does not have enough of the required token.",
   ERC20InsufficientAllowance: "Approve the exact required token amount before continuing.",
+  ConversionUnavailable: "USDG conversion is unavailable for this market.",
+  ConversionExpired: "The USDG quote expired. Review a new quote.",
+  ConversionBound: "The swap exceeds the reviewed price limit. Review a new USDG quote.",
+  InvalidConversionPreset: "The USDG route preset changed. Review a new quote.",
+  InvalidConversionRoute: "A USDG route is unavailable. Review a new quote.",
+  CreditConversionImpairmentChanged: "Asset impairment changed. Review a new USDG quote.",
 };
 
 function findHexData(error: unknown): Hex | null {
   if (!(error instanceof BaseError)) return null;
   const revert = error.walk(
-    (candidate) => candidate instanceof ContractFunctionRevertedError
-  ) as ContractFunctionRevertedError | null;
-  return revert?.raw ?? null;
+    (candidate) =>
+      candidate instanceof ContractFunctionRevertedError || candidate instanceof RawContractError
+  );
+  if (revert instanceof ContractFunctionRevertedError) return revert.raw ?? null;
+  if (revert instanceof RawContractError) {
+    return (typeof revert.data === "string" ? revert.data : revert.data?.data) ?? null;
+  }
+  return null;
 }
 
 export function isLoanNotFoundError(error: unknown): boolean {
@@ -561,6 +585,7 @@ export function describeLoanError(error: unknown): string {
       staticsBasketWalletTokenAbi,
       staticsTokenErrorAbi,
       staticsBasketErrorAbi,
+      staticsBasketCreditConversionErrorAbi,
     ]) {
       try {
         const decoded = decodeErrorResult({ abi, data });
